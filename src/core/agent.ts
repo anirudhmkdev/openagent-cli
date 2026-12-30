@@ -11,7 +11,7 @@ export type AgentOptions={root:string;model:LanguageModel;policy:Policy;emit:Emi
   persist?:boolean;sandbox?:"host"|"restricted";ask?:(question:string)=>Promise<string>;maxSteps?:number;
   depth?:number;system?:string;prices?:{input:number;output:number};extraTools?:ToolSet;
   command?:(command:string,signal:AbortSignal,emit:Emit)=>Promise<unknown>;
-  afterEdit?:(workspace:Workspace)=>Promise<void>;};
+  afterEdit?:(workspace:Workspace)=>Promise<void>;prepareRun?:()=>Promise<void>;};
 
 export class Agent {
   readonly workspace:Workspace;
@@ -32,9 +32,9 @@ export class Agent {
     if(this.busy) throw new Error("Agent is already working; interrupt it first.");
     if(!task.trim()) throw new Error("Task cannot be empty.");
     this.busy=true;this.controller=new AbortController();const signal=this.controller.signal;
-    const onParentAbort=()=>this.abort();
     let text="";
     try {
+      await this.options.prepareRun?.();
       this.session.messages.push({role:"user",content:task});
       if(this.session.title==="New session") this.session.title=task.slice(0,80);
       const instructions=await readFile(join(this.workspace.root,"AGENTS.md"),"utf8").catch(()=>"");
@@ -49,7 +49,7 @@ export class Agent {
         subagent:(this.options.depth??0)<2 ? async childTask=>{
           const child=new Agent({...this.options,session:undefined,persist:false,depth:(this.options.depth??0)+1,maxSteps:12,
             policy:new Policy("plan","deny"),emit:e=>{if(e.type!=="done")this.emit(e.type==="text"?{type:"output",tool:"subagent",text:e.text}:e);}});
-          signal.addEventListener("abort",()=>child.abort(),{once:true});
+          const onParentAbort=()=>child.abort();signal.addEventListener("abort",onParentAbort,{once:true});
           try{return await child.run(childTask);}finally{signal.removeEventListener("abort",onParentAbort);}
         }:undefined});
       const maxSteps=this.options.maxSteps??80;

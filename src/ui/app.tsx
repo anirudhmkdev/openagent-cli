@@ -8,14 +8,16 @@ import { errorMessage, type Action, type AgentEvent, type Decision } from "../co
 const c={bg:"#11171c",panel:"#182127",line:"#2c3b43",text:"#dbe7e8",muted:"#81969f",accent:"#68dbb5",warm:"#efbb7a",error:"#fa8b8b"};
 type Entry={id:string;role:"you"|"agent"|"tool"|"error"|"system";text:string};
 type Dialog={title:string;detail:string;options:{name:string;value:string;description?:string}[];resolve:(value:string)=>void};
+export type UiActions={choose:(title:string,detail:string,options:Dialog["options"])=>Promise<string>;refresh:()=>void};
 export type AppProps={agent:Agent;modelLabel:string;branch?:string;onExit?:()=>void;
-  onCommand?:(command:string,arg:string)=>Promise<string|void>;contextLimit?:number;};
+  onCommand?:(command:string,arg:string,ui:UiActions)=>Promise<string|void>;contextLimit?:number;};
 
 export function App(props:AppProps) {
   const renderer=useRenderer(),dimensions=useTerminalDimensions();
   const [entries,setEntries]=createSignal<Entry[]>(props.agent.session.messages.flatMap((m,i)=>typeof m.content==="string"?[{id:String(i),role:m.role==="user"?"you" as const:"agent" as const,text:m.content}]:[]));
   const [busy,setBusy]=createSignal(false),[status,setStatus]=createSignal("Ready"),[revision,setRevision]=createSignal(0);
   const [dialog,setDialog]=createSignal<Dialog>(),[draft,setDraft]=createSignal("");
+  const [query,setQuery]=createSignal(""),[selected,setSelected]=createSignal(0);
   let composer!:TextareaRenderable,scroll!:ScrollBoxRenderable;
   let stream="",flushTimer:ReturnType<typeof setTimeout>|undefined;
   const syntax=SyntaxStyle.fromStyles({default:{fg:c.text},"markup.heading":{fg:c.accent,bold:true},"markup.strong":{bold:true},"markup.raw":{fg:c.warm},"punctuation.special":{fg:c.muted}},renderer.nativeScene);
@@ -36,7 +38,8 @@ export function App(props:AppProps) {
     if(e.type==="done"){setBusy(false);setStatus(e.interrupted?"Interrupted":"Ready");}
   };
   props.agent.options.emit=receive;
-  const choose=(title:string,detail:string,options:Dialog["options"])=>new Promise<string>(resolve=>setDialog({title,detail,options,resolve}));
+  const choose=(title:string,detail:string,options:Dialog["options"])=>new Promise<string>(resolve=>{setQuery("");setSelected(0);setDialog({title,detail,options,resolve});});
+  const visibleOptions=()=>dialog()?.options.filter(o=>`${o.name} ${o.description??""}`.toLowerCase().includes(query().toLowerCase())).slice(0,100)??[];
   const finish=(value:string)=>{const d=dialog();setDialog(undefined);d?.resolve(value);};
   props.agent.options.policy.prompt=async(action:Action)=>(await choose("Permission required",`${action.tool} · ${action.target}`,[{name:"Allow once",value:"once"},{name:"Always allow this action (session)",value:"always"},{name:"Deny",value:"deny"}])) as Decision;
   props.agent.options.ask=async(question:string)=>{
@@ -52,7 +55,7 @@ export function App(props:AppProps) {
       if(command==="plan"||command==="build") {props.agent.options.policy.mode=command;setRevision(n=>n+1);append("system",`Switched to ${command} mode.`);return;}
       if(command==="exit"||command==="quit"){props.onExit?.();return;}
       if(command==="help"){append("system","/plan · /build · /models · /sessions · /new · /undo · /map · /compact · /usage · /help · /exit\nCtrl+P commands · Ctrl+L clear view · Esc interrupt · Enter send · Alt+Enter newline");return;}
-      try {const result=await props.onCommand?.(command??"",arg);if(result)append("system",result);else if(!props.onCommand)append("error",`Unknown command: /${command}`);setRevision(n=>n+1);}
+      try {const result=await props.onCommand?.(command??"",arg,{choose,refresh:()=>{setEntries(props.agent.session.messages.flatMap((m,i)=>typeof m.content==="string"?[{id:String(i),role:m.role==="user"?"you" as const:"agent" as const,text:m.content}]:[]));setRevision(n=>n+1);}});if(result)append("system",result);else if(!props.onCommand)append("error",`Unknown command: /${command}`);setRevision(n=>n+1);}
       catch(e){append("error",errorMessage(e));}return;
     }
     append("you",input);setBusy(true);
@@ -65,8 +68,10 @@ export function App(props:AppProps) {
   useKeyboard(key=>{
     if(key.ctrl&&key.name==="c") {key.preventDefault();if(busy()){props.agent.abort();finish("deny");}else{props.onExit?.();}return;}
     if(key.name==="escape"){key.preventDefault();if(dialog())finish("deny");else props.agent.abort();return;}
-    if(dialog() && /^[1-9]$/.test(key.name) && dialog()?.title!=="Your input") {
-      const option=dialog()!.options[Number(key.name)-1];if(option){key.preventDefault();finish(option.value);}return;
+    if(dialog()&&dialog()?.title!=="Your input") {
+      if(key.name==="up"||key.name==="down"){key.preventDefault();setSelected(n=>Math.max(0,Math.min(visibleOptions().length-1,n+(key.name==="up"?-1:1))));return;}
+      if(key.name==="return"){key.preventDefault();const option=visibleOptions()[selected()];if(option)finish(option.value);return;}
+      if(dialog()!.options.length<=9&&/^[1-9]$/.test(key.name)){const option=visibleOptions()[Number(key.name)-1];if(option){key.preventDefault();finish(option.value);}return;}
     }
     if(key.ctrl&&key.name==="p"){key.preventDefault();void palette();}
     if(key.ctrl&&key.name==="l"){key.preventDefault();setEntries([]);}
@@ -115,14 +120,15 @@ export function App(props:AppProps) {
     </box>
     <Show when={dialog()}>{d=><box border borderColor={c.warm} backgroundColor={c.panel} paddingX={1} paddingY={1} flexDirection="column" flexShrink={0}>
       <text fg={c.warm}><b>{d().title}</b></text><text fg={c.text}>{d().detail.slice(0,2000)}</text>
-      <For each={d().options}>{(option,i)=><text fg={c.accent} onMouseDown={()=>finish(option.value)}>{`${i()+1}  ${option.name}`}</text>}</For>
+      <Show when={d().options.length>9}><input focused placeholder="Filter…" value={query()} onInput={value=>{setQuery(value);setSelected(0);}}/></Show>
+      <For each={visibleOptions().slice(Math.max(0,selected()-5),Math.max(8,selected()+1))}>{(option)=><text fg={option.value===visibleOptions()[selected()]?.value?c.accent:c.muted} onMouseDown={()=>finish(option.value)}>{`${option.value===visibleOptions()[selected()]?.value?"›":" "} ${option.name}`}</text>}</For>
     </box>}</Show>
     <box border borderColor={busy()?c.line:c.accent} flexShrink={0} marginTop={1} height={Math.min(7,Math.max(3,draft().split("\n").length+2))} paddingX={1}>
       <textarea ref={composer} focused={!dialog()||dialog()?.title==="Your input"} backgroundColor={c.bg} textColor={c.text} cursorColor={c.accent} placeholder="Ask OpenAgent…  / commands  @ files" flexGrow={1}
         onContentChange={()=>setDraft(composer?.plainText??"")} onSubmit={()=>{void send();}}
         keyBindings={[{name:"return",action:"submit"},{name:"return",meta:true,action:"newline"},{name:"return",shift:true,action:"newline"}]}/>
     </box>
-    <box height={1} flexShrink={0} flexDirection="row"><text fg={c.accent}>{mode()}</text><text fg={c.muted}>{`  ${props.modelLabel}  ·  ${status()}`}</text><box flexGrow={1}/><Show when={dimensions().width>65}><text fg={c.muted}>Enter send · Esc stop · ^P commands</text></Show></box>
+    <box height={1} flexShrink={0} flexDirection="row"><text fg={c.accent}>{mode()}</text><text fg={c.muted}>{`  ${props.agent.session.selection?`${props.agent.session.selection.provider}/${props.agent.session.selection.model}`:props.modelLabel}  ·  ${status()}`}</text><box flexGrow={1}/><Show when={dimensions().width>65}><text fg={c.muted}>Enter send · Esc stop · ^P commands</text></Show></box>
   </box>;
 }
 

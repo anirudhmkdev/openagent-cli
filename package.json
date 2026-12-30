@@ -37,5 +37,29 @@
     "@types/bun": "^1.5.0",
     "bun": "1.5.0",
     "typescript": "^7.1.2"
+  },
+  "optionalDependencies": {
+    "@ai-sdk/amazon-bedrock": "^5.0.173",
+    "@ai-sdk/azure": "^4.0.153",
+    "@ai-sdk/cerebras": "^3.0.113",
+    "@ai-sdk/cohere": "^4.0.104",
+    "@ai-sdk/deepinfra": "^3.0.114",
+    "@ai-sdk/gateway": "^4.0.183",
+    "@ai-sdk/google-vertex": "^5.0.174",
+    "@ai-sdk/groq": "^4.0.102",
+    "@ai-sdk/mistral": "^4.0.107",
+    "@ai-sdk/perplexity": "^5.0.55",
+    "@ai-sdk/togetherai": "^3.0.115",
+    "@ai-sdk/xai": "^5.0.70",
+    "@aihubmix/ai-sdk-provider": "^2.2.1",
+    "@jerome-benoit/sap-ai-provider": "^5.1.2",
+    "@openrouter/ai-sdk-provider": "^3.1.0",
+    "@qvac/ai-sdk-provider": "^0.16.0",
+    "@saladtechnologies-oss/ai-sdk-provider": "^0.2.0",
+    "ai-gateway-provider": "^4.0.2",
+    "gitlab-ai-provider": "^6.26.4",
+    "merge-gateway-ai-sdk-provider": "^0.3.0",
+    "venice-ai-sdk-provider": "^3.1.1",
+    "watsonx-ai-provider": "^3.0.0"
   }
 }
