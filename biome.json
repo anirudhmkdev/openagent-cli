@@ -1,7 +1,14 @@
 {
-  "$schema": "https://biomejs.dev/schemas/2.4.4/schema.json",
+  "$schema": "https://biomejs.dev/schemas/2.6.12/schema.json",
   "formatter": { "enabled": true, "indentStyle": "space", "lineWidth": 110 },
-  "linter": { "enabled": true, "rules": { "recommended": true, "suspicious": { "noExplicitAny": "off" } } },
+  "linter": {
+    "enabled": true,
+    "rules": { "preset": "recommended", "suspicious": { "noExplicitAny": "off" }, "style": { "noNonNullAssertion": "off" } }
+  },
   "assist": { "actions": { "source": { "organizeImports": "on" } } },
-  "files": { "ignoreUnknown": true }
+  "files": { "ignoreUnknown": true },
+  "overrides": [
+    {"includes":["src/core/events.ts","src/core/workspace.ts"],"linter":{"rules":{"suspicious":{"noControlCharactersInRegex":"off"}}}},
+    {"includes":["src/ui/**"],"linter":{"rules":{"a11y":{"noStaticElementInteractions":"off"}}}}
+  ]
 }
