@@ -1,0 +1,42 @@
+{
+  "name": "@openagent/cli",
+  "version": "0.1.0",
+  "description": "A terminal coding agent with explicit permissions and project-bound history",
+  "type": "module",
+  "bin": {
+    "openagent": "bin/openagent.mjs"
+  },
+  "files": ["bin", "dist", "README.md", "LICENSE"],
+  "scripts": {
+    "dev": "bun src/cli.ts",
+    "build": "bun scripts/build.ts",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome check src tests scripts",
+    "format": "biome check --write src tests scripts",
+    "test": "bun test",
+    "bench": "bun scripts/benchmark.ts"
+  },
+  "engines": {
+    "bun": ">=1.5.0"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "@ai-sdk/anthropic": "^4.0.129",
+    "@ai-sdk/google": "^4.0.150",
+    "@ai-sdk/openai": "^4.0.145",
+    "@ai-sdk/openai-compatible": "^3.0.112",
+    "@opentui/core": "^0.9.19",
+    "@opentui/solid": "^0.9.19",
+    "ai": "^7.1.23",
+    "diff": "^10.0.1",
+    "solid-js": "^2.0.6",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.12",
+    "@types/bun": "^1.5.0",
+    "@types/diff": "^8.0.0",
+    "bun": "1.5.0",
+    "typescript": "^7.1.2"
+  }
+}
