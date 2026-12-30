@@ -1,0 +1,33 @@
+import type { Action, Decision, Mode } from "./events";
+
+export type PermissionLevel = "prompt" | "auto" | "deny";
+export class Policy {
+  private grants = new Set<string>();
+  private pending = Promise.resolve();
+  constructor(public mode: Mode = "build", public level: PermissionLevel = "prompt",
+    public prompt?: (action: Action) => Promise<Decision>) {}
+
+  async authorize(action: Action, signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
+    if (action.kind === "read") return;
+    if (this.mode === "plan") throw new Error(`Plan mode blocks ${action.tool}; switch to Build to make changes.`);
+    const key = JSON.stringify(action);
+    if (this.level === "deny") throw new Error(`Permission denied: ${action.tool} ${action.target}`);
+    if (this.level === "auto" || this.grants.has(key)) return;
+    if (!this.prompt) throw new Error(`Permission required: ${action.tool} ${action.target}. Use --allow or an interactive terminal.`);
+    // Serialize prompts so concurrent tool calls cannot overwrite each other's approval dialog.
+    const previous = this.pending;
+    let release!: () => void;
+    this.pending = new Promise<void>(resolve => { release = resolve; });
+    await previous;
+    try {
+      signal?.throwIfAborted();
+      if (this.grants.has(key)) return;
+      const answer = await this.prompt(action);
+      signal?.throwIfAborted();
+      if (answer === "deny") throw new Error(`Permission denied: ${action.tool} ${action.target}`);
+      if (answer === "always") this.grants.add(key);
+    } finally { release(); }
+  }
+  clearGrants() { this.grants.clear(); }
+}
