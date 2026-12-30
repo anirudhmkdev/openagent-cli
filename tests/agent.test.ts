@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { Agent } from "../src/core/agent";
 import { Policy } from "../src/core/policy";
+import { streamResponse } from "./fixtures/protocol";
 
 test("agent completes read, edit, command, verify through real HTTP and tool execution", async () => {
   const root = await mkdtemp(join(tmpdir(),"oa-e2e-"));
@@ -36,3 +37,19 @@ test("agent completes read, edit, command, verify through real HTTP and tool exe
     expect(agent.session.usage.inputTokens).toBe(500);
   } finally { server.stop(true); await rm(root,{recursive:true,force:true}); }
 }, 30000);
+
+test("subagents use the active model, account for usage and preserve history across model switches",async()=>{
+  const root=await mkdtemp(join(tmpdir(),"oa-subagent-"));let calls=0;const bodies:any[]=[];
+  const server=Bun.serve({port:0,async fetch(req){calls++;const body=await req.json();bodies.push(body);
+    if(calls===1)return streamResponse({name:"subagent",input:{task:"Inspect as child"}});
+    if(calls===2)return streamResponse("Child inspected the project.");
+    return streamResponse(calls===3?"Main finished.":"Switched model retained conversation.");
+  }});
+  try {
+    const provider=createOpenAICompatible({name:"fixture",baseURL:`http://localhost:${server.port}/v1`});
+    const agent=new Agent({root,policy:new Policy("build","auto"),emit:()=>{},persist:false});agent.model=provider("active-model");
+    await agent.run("Main task");expect(calls).toBe(3);expect(bodies[1].model).toBe("active-model");
+    agent.model=provider("second-model");await agent.run("Follow up");
+    expect(bodies[3].model).toBe("second-model");expect(JSON.stringify(bodies[3].messages)).toContain("Main task");expect(agent.session.usage.inputTokens).toBe(400);
+  }finally{server.stop();await rm(root,{recursive:true,force:true});}
+});

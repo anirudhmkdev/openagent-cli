@@ -4,9 +4,11 @@ import { z } from "zod";
 import { errorMessage, safe, type Emit, type Todo } from "./events";
 import type { Policy } from "./policy";
 import type { Workspace } from "./workspace";
+import { childEnvironment, terminateTree } from "./process";
 
 export type ToolContext={workspace:Workspace;policy:Policy;emit:Emit;signal:AbortSignal;
-  ask:(question:string)=>Promise<string>; subagent?:(task:string)=>Promise<string>;
+  mutations?:{tail:Promise<void>};
+  ask:(question:string)=>Promise<string>; subagent?:(task:string,agent?:string)=>Promise<string>;
   command?:(command:string,signal:AbortSignal,emit:Emit)=>Promise<unknown>;
   onChange?:()=>Promise<void>; onTodo?:(items:Todo[])=>void;};
 
@@ -19,15 +21,16 @@ export async function abortable<T>(promise:Promise<T>,signal:AbortSignal):Promis
   });
 }
 
-export async function hostCommand(root:string,command:string,signal:AbortSignal,emit:Emit,timeout=120_000) {
+export async function hostCommand(root:string,command:string,signal:AbortSignal,emit:Emit,timeout=120_000,argvOverride?:string[]) {
   signal.throwIfAborted();
   const shell=process.platform === "win32" ? ["powershell.exe","-NoLogo","-NoProfile","-NonInteractive","-Command",command] : ["/bin/bash","-lc",command];
   // Deliberately minimal environment: provider credentials never reach child commands.
-  const env:Record<string,string>={};
-  for(const name of ["PATH","Path","PATHEXT","SystemRoot","WINDIR","TEMP","TMP","HOME","USERPROFILE","COMSPEC","LANG","TERM"]) if(process.env[name]) env[name]=process.env[name]!;
-  const child=Bun.spawn(shell,{cwd:root,env,stdout:"pipe",stderr:"pipe",stdin:"ignore",windowsHide:true});
+  const env=childEnvironment();
+  const child=Bun.spawn(argvOverride??shell,{cwd:root,env,stdout:"pipe",stderr:"pipe",stdin:"ignore",windowsHide:true,detached:process.platform!=="win32"});
   let timedOut=false;
-  const stop=()=>{ child.kill(); };
+  const stop=()=>{
+    void terminateTree(child);
+  };
   const timer=setTimeout(()=>{timedOut=true;stop();},timeout);
   signal.addEventListener("abort",stop,{once:true});
   let output=""; let bytes=0;
@@ -49,7 +52,7 @@ export async function hostCommand(root:string,command:string,signal:AbortSignal,
 }
 
 export function createTools(ctx:ToolContext):ToolSet {
-  let writes=Promise.resolve();
+  const writes=ctx.mutations??{tail:Promise.resolve()};
   const define=(name:string,description:string,schema:z.ZodType,kind:"read"|"write"|"command"|"network",fn:(input:any)=>Promise<unknown>)=> tool({description,inputSchema:schema,
     execute: async(input:any,options:any)=>{
       const id=options.toolCallId??crypto.randomUUID(),start=performance.now();
@@ -65,7 +68,7 @@ export function createTools(ctx:ToolContext):ToolSet {
       try {
         // Only independent reads run concurrently. Mutations and commands share a FIFO.
         if(kind === "write" || kind === "command") {
-          const result=writes.then(run); writes=result.then(()=>{},()=>{}); return await result;
+          const result=writes.tail.then(run); writes.tail=result.then(()=>{},()=>{}); return await result;
         }
         return await run();
       } catch(error) { ctx.emit({type:"tool-error",id,tool:name,error:errorMessage(error)}); throw error; }
@@ -117,8 +120,8 @@ export function createTools(ctx:ToolContext):ToolSet {
       ctx.onTodo?.(i.items);ctx.emit({type:"todo",items:i.items});return i.items;
     }),
     ask_user:define("ask_user","Ask a concise question when only the user can supply an answer.",z.object({question:z.string().min(1)}),"read",async i=>({answer:await abortable(ctx.ask(i.question),ctx.signal)})),
-    subagent:define("subagent","Delegate independent exploration to a read-only child agent, bounded to 12 model steps.",z.object({task:z.string().min(1)}),"read",async i=>{
-      if(!ctx.subagent) throw new Error("Subagents are unavailable at this nesting depth.");return {result:await ctx.subagent(i.task)};
+    subagent:define("subagent","Delegate independent work to a child agent, read-only by default, bounded to 12 model steps. Optionally select a configured custom agent.",z.object({task:z.string().min(1),agent:z.string().optional()}),"read",async i=>{
+      if(!ctx.subagent) throw new Error("Subagents are unavailable at this nesting depth.");return {result:await ctx.subagent(i.task,i.agent)};
     }),
   };
 }

@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, symlink, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Policy } from "../src/core/policy";
 import { Workspace } from "../src/core/workspace";
+import { safe, registerSecret } from "../src/core/events";
 import { createTools } from "../src/core/tools";
 
 let root: string;
@@ -63,4 +64,14 @@ test("aborted tools do not mutate files", async () => {
   const tools = createTools({ workspace: new Workspace(root), policy: new Policy("build", "auto"), emit:()=>{}, signal: controller.signal, ask: async()=>"" });
   await expect(tools.write!.execute!({path:"bad",content:"no"}, {} as any)).rejects.toThrow();
   expect(await Bun.file(join(root,"bad")).exists()).toBe(false);
+});
+
+test("a safe-looking symlink cannot expose a protected file",async()=>{
+  await mkdir(join(root,".aws"));await writeFile(join(root,".aws","data.txt"),"KEY=private");await symlink(join(root,".aws"),join(root,"notes"),"junction");
+  await expect(new Workspace(root).read("notes/data.txt")).rejects.toThrow("protected");
+});
+test("event sanitization removes nested terminal control sequences and credentials",()=>{
+  registerSecret("fixture-secret-54321");
+  const event=safe({output:{text:"\u001b]52;c;PAYLOAD\u0007hello \u001b[31mfixture-secret-54321"}});
+  expect(event.output.text).toBe("hello [REDACTED]");
 });

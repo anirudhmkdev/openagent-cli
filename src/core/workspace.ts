@@ -16,6 +16,8 @@ export class Workspace {
     if (path.includes("\0") || excluded(path)) throw new Error(`Access to protected path: ${path}`);
     const target = resolve(this.root, path);
     if (!this.inside(target)) throw new Error(`Path outside project: ${path}`);
+    const requested=relative(this.root,target);
+    if(process.platform==="win32"&&requested.split(/[\\/]/).some(part=>/[<>:"|?*\x00-\x1f]|[. ]$/.test(part)||/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(part)))throw new Error(`Invalid or protected Windows path: ${path}`);
     const canonicalRoot = await realpath(this.root);
     let ancestor = target;
     while (true) {
@@ -23,6 +25,7 @@ export class Workspace {
         const actual = await realpath(ancestor);
         const rel = relative(canonicalRoot, actual);
         if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) throw new Error(`Symlink points outside project: ${path}`);
+        if(excluded(rel))throw new Error(`Symlink points to protected path: ${path}`);
         break;
       } catch (e: any) {
         if (e.code !== "ENOENT") throw e;

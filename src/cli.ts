@@ -6,7 +6,7 @@ const args=parseArgs({args:process.argv.slice(2),allowPositionals:true,options:{
   help:{type:"boolean",short:"h"},version:{type:"boolean",short:"v"},print:{type:"boolean",short:"p"},
   task:{type:"string"},cwd:{type:"string"},model:{type:"string"},provider:{type:"string"},"base-url":{type:"string"},
   plan:{type:"boolean"},allow:{type:"boolean"},sandbox:{type:"string"},json:{type:"boolean"},resume:{type:"string"},
-  refresh:{type:"boolean"},"key-stdin":{type:"boolean"},adapter:{type:"string"},factory:{type:"string"},"provider-options":{type:"string"}
+  refresh:{type:"boolean"},"key-stdin":{type:"boolean"},adapter:{type:"string"},factory:{type:"string"},"provider-options":{type:"string"},config:{type:"string"}
 }});
 if(args.values.version) {console.log("OpenAgent 0.1.0");process.exit(0);}
 if(args.values.help) {
@@ -37,8 +37,8 @@ async function main() {
     } else await credentials.set(arg,{type:"api",key:await hiddenInput()});
     console.log(`Credential saved securely for ${arg}.`);return;
   }
-  const [{Agent},{Policy},{SessionStore},{Catalogue},{resolveModel},{Credentials},{createOpenAICompatible}]=await Promise.all([
-    import("./core/agent"),import("./core/policy"),import("./core/session"),import("./providers/catalogue"),import("./providers/registry"),import("./providers/credentials"),import("@ai-sdk/openai-compatible")]);
+  const [{Agent},{Policy},{SessionStore,newSession},{Catalogue},{resolveModel},{Credentials}]=await Promise.all([
+    import("./core/agent"),import("./core/policy"),import("./core/session"),import("./providers/catalogue"),import("./providers/registry"),import("./providers/credentials")]);
   const store=new SessionStore(),catalogue=new Catalogue(),credentials=new Credentials();
   let catalogueLoaded=false;
   const ensureCatalogue=async(force=false)=>{if(!catalogueLoaded){await catalogue.load();catalogueLoaded=true;}if(force||!catalogue.providers().length||catalogue.stale)await catalogue.refresh();};
@@ -52,8 +52,10 @@ async function main() {
   let selection:import("./providers/registry").Selection={provider:args.values.provider??session?.selection?.provider??process.env.OPENAGENT_PROVIDER??"openai",
     model:args.values.model??session?.selection?.model??process.env.OPENAGENT_MODEL??"",baseURL:args.values["base-url"],adapter:args.values.adapter,factory:args.values.factory,
     options:args.values["provider-options"]?JSON.parse(args.values["provider-options"]):undefined};
-  if(args.values.sandbox&&!['host','restricted'].includes(args.values.sandbox))throw new Error("--sandbox must be host or restricted.");
-  const agent=new Agent({root,model:createOpenAICompatible({name:"initial",baseURL:"http://localhost:1"})("unselected"),
+  const sandbox=args.values.sandbox??"workspace";
+  if(!['host','restricted','workspace','readonly'].includes(sandbox))throw new Error("--sandbox must be host, workspace or readonly.");
+  let runtime:import("./integrations/runtime").Runtime|undefined;
+  const agent=new Agent({root,
     policy:new Policy(args.values.plan?"plan":"build",args.values.allow?"auto":"prompt"),sandbox:args.values.sandbox==="host"?"host":"restricted",store,session,
     prepareRun:async()=>{
       if(!selection.baseURL&&!['ollama','lmstudio','compatible'].includes(selection.provider))await ensureCatalogue();
@@ -62,8 +64,10 @@ async function main() {
         const candidates=catalogue.models(selection.provider).filter(m=>m.tools&&m.status!=="deprecated").sort((a,b)=>(b.releaseDate??"").localeCompare(a.releaseDate??""));
         const model=candidates[0];if(!model)throw new Error(`No tool-capable model found for ${selection.provider}; choose --model.`);selection.model=model.id;
       }
-      const resolved=await resolveModel(selection,catalogue,credentials);agent.model=resolved.model;agent.options.prices=resolved.info?.cost;
+      const resolved=await resolveModel(selection,catalogue,credentials);agent.model=resolved.model;agent.options.prices=resolved.info?.cost;agent.options.contextLimit=resolved.info?.context;
       agent.session.selection={provider:selection.provider,model:selection.model};
+      if(!runtime){const {Runtime}=await import("./integrations/runtime");runtime=new Runtime(agent,sandbox as import("./integrations/sandbox").SandboxLevel,args.values.config);}
+      await runtime.initialize();
     },emit:e=>{
       if(args.values.json){process.stdout.write(`${JSON.stringify(e)}\n`);return;}
       if(e.type==="text")process.stdout.write(e.text);
@@ -76,15 +80,37 @@ async function main() {
   const task=args.values.task??args.positionals.join(" ");
   if(args.values.print||args.values.task) {
     if(!task)throw new Error("Provide a task: openagent -p \"your task\"");
-    await agent.run(task);if(!args.values.json)console.log();return;
+    try{await agent.run(task);if(!args.values.json)console.log();}finally{await runtime?.close();}return;
   }
   if(!process.stdin.isTTY)throw new Error("Interactive mode needs a terminal. Use openagent -p \"task\" for headless mode.");
   const branch=await Bun.$`git -C ${root} branch --show-current`.quiet().nothrow().text();
   const {startTui}=await import("./ui/app");
-  await startTui({agent,modelLabel:`${selection.provider}/${selection.model||"select a model"}`,branch:branch.trim(),onCommand:async(command,arg,ui)=>{
+  const getRuntime=async()=>{if(!runtime){const {Runtime}=await import("./integrations/runtime");runtime=new Runtime(agent,sandbox as import("./integrations/sandbox").SandboxLevel,args.values.config);}return runtime;};
+  await startTui({agent,modelLabel:`${selection.provider}/${selection.model||"select a model"}`,branch:branch.trim(),onExit:()=>{void runtime?.close();},onCommand:async(command,arg,ui)=>{
+    if(command==="new") {await agent.save();agent.session=newSession(root);agent.workspace.changes=agent.session.changes;ui.refresh();return "Started a new session.";}
+    if(command==="sessions"||command==="resume") {
+      const sessions=await store.list(root);if(!sessions.length)return "No saved sessions in this project.";
+      const id=arg||await ui.choose("Resume session","Sessions are bound to this project",sessions.map(s=>({name:`${s.title} · ${s.updatedAt.slice(0,10)}`,value:s.id})));
+      if(id==="deny")return;await agent.save();agent.session=await store.load(id,root);agent.workspace.changes=agent.session.changes;
+      if(agent.session.selection)selection={...selection,...agent.session.selection};ui.refresh();return `Resumed ${agent.session.title}.`;
+    }
+    if(command==="delete-session") {
+      const id=arg||agent.session.id;
+      const decision=await ui.choose("Delete session?",id,[{name:"Delete saved history",value:"delete"},{name:"Cancel",value:"deny"}]);
+      if(decision==="delete"){await store.delete(id,root);if(id===agent.session.id){agent.session=newSession(root);agent.workspace.changes=agent.session.changes;}ui.refresh();return "Session deleted.";}return;
+    }
+    if(command==="map"){const {projectMap}=await import("./core/context");return projectMap(agent.workspace);}
+    if(command==="checkpoint"){const point=(await getRuntime()).checkpoint(arg||"Manual checkpoint");await agent.save();return `Checkpoint ${point.id} created.`;}
+    if(command==="undo"||command==="checkpoints") {
+      const power=await getRuntime();let id=arg;
+      if(command==="checkpoints") {const entries=agent.session.checkpoints??[];if(!entries.length)return "No checkpoints yet.";id=await ui.choose("Restore checkpoint","Refuses to overwrite later external changes",entries.map(p=>({name:p.label,value:p.id})));if(id==="deny")return;}
+      const result=await power.restore(id);return `Restored ${result.checkpoint}: ${result.files.join(", ")||"no file changes"}.`;
+    }
+    if(command==="compact"){await agent.options.prepareRun?.();await agent.compact();ui.refresh();return "Conversation compacted; latest exchange retained.";}
+    if(command==="skills"||command==="agents") {const ext=(await getRuntime()).extensions;await ext.discover();return command==="skills"?ext.skills.map(s=>`${s.name} · ${s.description}`).join("\n")||"No project skills found.":ext.agents.map(a=>`${a.name} · ${a.mode} · ${a.description}`).join("\n")||"No custom agents found.";}
     if(command==="refresh"){await ensureCatalogue(true);return `Models.dev refreshed: ${catalogue.providers().length} providers.`;}
     if(command==="models"||command==="model") {
-      if(arg) {const split=arg.indexOf("/");if(split<1)throw new Error("Use /model provider/model-id");selection={...selection,provider:arg.slice(0,split),model:arg.slice(split+1)};}
+      if(arg) {const split=arg.indexOf("/");if(split<1)throw new Error("Use /model provider/model-id");const provider=arg.slice(0,split);selection={...selection,provider,model:arg.slice(split+1),baseURL:provider===selection.provider?selection.baseURL:undefined};}
       else {
         await ensureCatalogue();
         const provider=await ui.choose("Choose provider",`Models.dev · ${catalogue.stale?"stale cache":"current"}`,catalogue.providers().map(p=>({name:p.name,value:p.id,description:p.id})));

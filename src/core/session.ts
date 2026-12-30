@@ -4,9 +4,10 @@ import { join, resolve } from "node:path";
 import type { ModelMessage } from "ai";
 import { safe, type Todo } from "./events";
 import type { Change } from "./workspace";
+import type { Checkpoint } from "./checkpoints";
 
 export type Session = { id:string; root:string; title:string; createdAt:string; updatedAt:string; messages:ModelMessage[];
-  usage:{inputTokens:number;outputTokens:number;cost:number}; todos:Todo[]; changes:Change[]; selection?:{provider:string;model:string}; };
+  usage:{inputTokens:number;outputTokens:number;cost:number}; todos:Todo[]; changes:Change[]; checkpoints?:Checkpoint[]; selection?:{provider:string;model:string}; };
 export function newSession(root:string):Session { return {id:crypto.randomUUID(),root:resolve(root),title:"New session",createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),messages:[],usage:{inputTokens:0,outputTokens:0,cost:0},todos:[],changes:[]}; }
 export class SessionStore {
   constructor(readonly directory=process.env.OPENAGENT_DATA_DIR ?? join(homedir(),".local","share","openagent","sessions")) {}

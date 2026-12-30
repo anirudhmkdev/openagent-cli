@@ -13,7 +13,7 @@ const factoryNames:Record<string,string>={
   "@ai-sdk/google-vertex/anthropic":"createVertexAnthropic","@ai-sdk/azure":"createAzure","@ai-sdk/gateway":"createGateway",
   "@ai-sdk/cohere":"createCohere","@ai-sdk/mistral":"createMistral","@ai-sdk/perplexity":"createPerplexity",
   "@ai-sdk/xai":"createXai","@ai-sdk/deepinfra":"createDeepInfra","@ai-sdk/groq":"createGroq","@ai-sdk/togetherai":"createTogetherAI",
-  "@ai-sdk/cerebras":"createCerebras","@openrouter/ai-sdk-provider":"createOpenRouter"
+  "@ai-sdk/cerebras":"createCerebras","@openrouter/ai-sdk-provider":"createOpenRouter","watsonx-ai-provider":"createWatsonx"
 };
 export async function loadAdapter(npm:string,factory?:string):Promise<(options:any)=>any> {
   // Only package specifiers: never fetch/evaluate a URL or a catalogue-supplied file path.

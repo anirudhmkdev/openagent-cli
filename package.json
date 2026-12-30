@@ -53,12 +53,15 @@
     "@ai-sdk/xai": "^5.0.70",
     "@aihubmix/ai-sdk-provider": "^2.2.1",
     "@jerome-benoit/sap-ai-provider": "^5.1.2",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "@openrouter/ai-sdk-provider": "^3.1.0",
     "@qvac/ai-sdk-provider": "^0.16.0",
     "@saladtechnologies-oss/ai-sdk-provider": "^0.2.0",
     "ai-gateway-provider": "^4.0.2",
     "gitlab-ai-provider": "^6.26.4",
     "merge-gateway-ai-sdk-provider": "^0.3.0",
+    "typescript-language-server": "^6.1.0",
+    "typescript-tsserver": "npm:typescript@^6",
     "venice-ai-sdk-provider": "^3.1.1",
     "watsonx-ai-provider": "^3.0.0"
   }

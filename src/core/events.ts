@@ -21,7 +21,7 @@ export function registerSecret(value: string) { if (value.length > 3) secrets.ad
 export function redact(text: string): string {
   let output = text.replace(/(?:\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07]*(?:\x07|\x1b\\))/g, "");
   for (const value of secrets) output = output.split(value).join("[REDACTED]");
-  return output.replace(/\b(?:sk-[\w-]{16,}|gh[pousr]_[\w]{20,})\b/g,"[REDACTED]");
+  return output.replace(/\b(?:sk-[\w-]{16,}|gh[pousr]_[\w]{20,})\b/g,"[REDACTED]").replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g,"");
 }
-export function safe<T>(value: T): T { return JSON.parse(redact(JSON.stringify(value))) as T; }
+export function safe<T>(value: T): T { return JSON.parse(JSON.stringify(value,(_key,v)=>typeof v==="string"?redact(v):v)) as T; }
 export const errorMessage = (error: unknown) => redact(error instanceof Error ? error.message : String(error));

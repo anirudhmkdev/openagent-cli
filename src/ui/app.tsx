@@ -135,5 +135,5 @@ export function App(props:AppProps) {
 export async function startTui(props:AppProps) {
   const {createCliRenderer}=await import("@opentui/core");
   const renderer=await createCliRenderer({exitOnCtrlC:false,targetFps:60,useMouse:true});
-  await render(()=><App {...props} onExit={()=>{props.agent.abort();renderer.destroy();}}/>,renderer);
+  await render(()=><App {...props} onExit={()=>{props.agent.abort();renderer.destroy();props.onExit?.();}}/>,renderer);
 }
