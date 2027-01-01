@@ -17,29 +17,8 @@ export async function expandMentions(task: string, workspace: Workspace): Promis
     : task;
 }
 export async function projectMap(workspace: Workspace, maxLines = 180): Promise<string> {
-  const files = await workspace.files(),
-    lines = [`Project map · ${files.length} files`];
-  for (const path of files.filter((p) => /\.(?:[cm]?[jt]sx?|py|go|rs|java|cs|rb)$/.test(p))) {
-    if (lines.length >= maxLines) break;
-    try {
-      const text = await workspace.read(path, 128_000);
-      const symbols = [
-        ...text.matchAll(
-          /^\s*(?:(?:export|default|async|pub|public|private|static|abstract)\s+)*(?:function\s*\*?|class|interface|type|enum|def|fn|struct|trait|func)\s+([\w$]+)/gm,
-        ),
-      ].map((m) => m[1]);
-      const imports = [...text.matchAll(/(?:from\s+["']|require\(["'])(\.[^"']+)/g)]
-        .slice(0, 3)
-        .map((m) => m[1]);
-      lines.push(
-        `${path}${symbols.length ? ` :: ${symbols.slice(0, 12).join(", ")}` : ""}${imports.length ? ` → ${imports.join(", ")}` : ""}`,
-      );
-    } catch {
-      /* Binary, oversized or inaccessible sources do not belong in the compact text map. */
-    }
-  }
-  if (lines.length >= maxLines) lines.push("… map truncated; use glob/grep for detail.");
-  return lines.join("\n");
+  const { indexFor } = await import("../intelligence/indexer");
+  return (await indexFor(workspace).refresh()).map(maxLines);
 }
 export async function compactMessages(
   messages: ModelMessage[],
@@ -61,9 +40,28 @@ export async function compactMessages(
   const summary = await summarize(JSON.stringify(messages.slice(0, cutoff)));
   if (!summary.trim())
     throw new Error("Compaction returned an empty summary; original conversation retained.");
+  // Preserve explicit decisions even if the summarizer omits them. Never pin attached file text.
+  const decisions = [
+    ...new Set(
+      messages.slice(0, cutoff).flatMap((m) => {
+        if (m.role !== "user" || typeof m.content !== "string") return [];
+        if (/^(?:Automatic verification failed\.|Regression reproduced\.)/.test(m.content)) return [];
+        const text = m.content.startsWith("Conversation summary (earlier exchanges):")
+          ? (m.content.split("\nUser constraints retained verbatim:\n")[1] ?? "")
+          : m.content.split("\n\nMentioned project files")[0]!;
+        return text
+          .split("\n")
+          .filter((line) =>
+            /^(?:always |never |do not |keep |decision: |we agreed |only use |must )/i.test(line.trim()),
+          )
+          .map((line) => line.slice(0, 300));
+      }),
+    ),
+  ].slice(-6);
+  const pinned = decisions.length ? `\nUser constraints retained verbatim:\n${decisions.join("\n")}` : "";
   const tail = messages.slice(cutoff);
   return [
-    { role: "user", content: `Conversation summary (earlier exchanges):\n${summary}` },
+    { role: "user", content: `Conversation summary (earlier exchanges):\n${summary}${pinned}` },
     {
       role: "assistant",
       content:

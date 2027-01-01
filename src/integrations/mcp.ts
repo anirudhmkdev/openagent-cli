@@ -32,7 +32,7 @@ export class McpConnections {
     );
     context.signal?.throwIfAborted();
     const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
-    const client = new Client({ name: "OpenAgent", version: "0.2.0" });
+    const client = new Client({ name: "OpenAgent", version: "0.3.0" });
     let transport: Transport;
     if (config.command) {
       const { StdioClientTransport } = await import("@modelcontextprotocol/sdk/client/stdio.js");

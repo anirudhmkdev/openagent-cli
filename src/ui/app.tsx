@@ -35,6 +35,11 @@ const commands = [
   "remember",
   "forget",
   "report",
+  "context",
+  "impact",
+  "search",
+  "review",
+  "debug",
   "skills",
   "agents",
   "refresh",
@@ -188,6 +193,8 @@ export function App(props: AppProps) {
     if (e.type === "tool-error" || e.type === "error") append("error", e.error);
     if (e.type === "output") append("tool", `${e.tool} › ${e.text}`.slice(0, 4000));
     if (e.type === "status") setStatus(e.text);
+    if (e.type === "context" && e.summary.memories.length)
+      append("system", `Project memory included · ${e.summary.memories.join(", ")}`);
     if (e.type === "report")
       append(["failed", "blocked"].includes(e.report.status) ? "error" : "system", formatReport(e.report));
     if (e.type === "done") {

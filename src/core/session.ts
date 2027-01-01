@@ -2,6 +2,8 @@ import { mkdir, readdir, readFile, rename, unlink, writeFile } from "node:fs/pro
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type { ModelMessage } from "ai";
+import type { ContextSummary } from "../intelligence/context";
+import type { Suggestion } from "../memory/suggestions";
 import type { Checkpoint } from "./checkpoints";
 import { safe, type Todo } from "./events";
 import type { TaskReport } from "./verification";
@@ -20,6 +22,8 @@ export type Session = {
   checkpoints?: Checkpoint[];
   branch?: string | null;
   lastReport?: TaskReport;
+  lastContext?: ContextSummary;
+  suggestions?: Suggestion[];
   selection?: { provider: string; model: string; baseURL?: string; adapter?: string; factory?: string };
 };
 export function newSession(root: string): Session {

@@ -134,6 +134,26 @@ export function createTools(ctx: ToolContext): ToolSet {
     });
   const path = z.string().min(1);
   return {
+    impact: define(
+      "impact",
+      "Resolve symbol definitions, references, downstream imports and affected tests. Use before changing a shared API.",
+      z.object({ query: z.string().min(1).max(500) }),
+      "read",
+      async (i) => {
+        const { indexFor } = await import("../intelligence/indexer");
+        return (await indexFor(ctx.workspace).refresh(ctx.signal)).impact(i.query);
+      },
+    ),
+    code_search: define(
+      "code_search",
+      "Find source by concept, identifier and related modules.",
+      z.object({ query: z.string().trim().min(1).max(1000) }),
+      "read",
+      async (i) => {
+        const { indexFor } = await import("../intelligence/indexer");
+        return (await indexFor(ctx.workspace).refresh(ctx.signal)).search(i.query);
+      },
+    ),
     read: define(
       "read",
       "Read a project text file. Secret files and escapes are blocked.",

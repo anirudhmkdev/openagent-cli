@@ -1,6 +1,6 @@
 {
   "name": "@openagent/cli",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "A terminal coding agent with explicit permissions and project-bound history",
   "type": "module",
   "bin": {
@@ -15,7 +15,9 @@
     "lint": "biome check src tests scripts",
     "format": "biome check --write src tests scripts",
     "test": "bun test",
-    "bench": "bun scripts/benchmark.ts"
+    "bench": "bun scripts/benchmark.ts",
+    "evaluate": "bun --no-env-file scripts/evaluate.ts",
+    "bench:retrieval": "bun --no-env-file scripts/retrieval.ts"
   },
   "engines": {
     "bun": ">=1.5.0"
@@ -35,6 +37,7 @@
     "diff": "^10.0.1",
     "ignore": "^7.0.18",
     "solid-js": "^1.9.12",
+    "typescript-tsserver": "npm:typescript@^6",
     "zod": "^4.6.7"
   },
   "devDependencies": {
@@ -68,7 +71,6 @@
     "ai-gateway-provider": "^4.0.2",
     "merge-gateway-ai-sdk-provider": "^0.3.0",
     "typescript-language-server": "^6.1.0",
-    "typescript-tsserver": "npm:typescript@^6",
     "venice-ai-sdk-provider": "^3.1.1",
     "watsonx-ai-provider": "^3.0.0"
   }

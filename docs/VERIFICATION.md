@@ -1,5 +1,50 @@
 # OpenAgent verification
 
+## Version 0.3.0
+
+### Local release checks
+
+All 71 tests across 12 files passed with 292 assertions on Windows using Bun 1.5.0, Node 26.15.0 and Ubuntu WSL 2 with bubblewrap. Biome, type checking and the 90-artifact build passed. The suite exercises compiler-backed references and re-exports, index invalidation, context limits, memory approval and staleness, debugging through a failing regression test, repeated failures, change selection and review location validation. The controlled HTTP fixtures make the orchestration reproducible.
+
+The ConPTY script drives a real Windows terminal including `/context` and `/impact`. A run under CPU load timed out after session deletion. The script now claims each asynchronous stage before reading files so duplicate terminal frames cannot replay commands. Three consecutive reruns passed.
+
+Run `bun run lint`, `bun run typecheck`, `bun run build`, `bun test` and `node scripts/terminal-workflow.mjs`. Set `OPENAGENT_TEST_WSL=1` for the Windows sandbox test and `OPENAGENT_WSL_DISTRO=Ubuntu` for the benchmark sandbox. Only use a trusted distribution.
+
+### Retrieval and task evaluation
+
+On this source tree, `bun run bench:retrieval` found the labeled implementation in first place on 7 of 10 queries and within the first two on all 10. The label script is excluded from results. The local ranking uses identifiers, vocabulary groups, document frequency and import relationships. These are development queries used during tuning. They do not measure performance on unseen repositories.
+
+`bun run evaluate --validate` accepted the reference and rejected the negative control on each of 100 small exercises. The suite has 25 fixes, 20 features, 15 refactors, 15 debugging tasks, 10 reviews, 10 test-writing tasks and 5 comprehension questions. Some categories reuse behavior contracts with different deliverables. This validates the grading harness. A complete live model run was not performed.
+
+Python behavior tests execute in a separate read-only sandbox with expected values in the parent process. The live agent gets one example for fixes, features and debugging, with additional checks withheld. Refactors must share the same implementation across two callers. Tests must pass on the original and fail on a mutation. Review scoring checks changed-line localization and a task-specific keyword pattern, which can miss valid explanations or accept shallow ones. Comprehension requires an exact relative path. The runner records wall time, reported tokens, estimated cost when priced, requests for human input, denied actions and repairs. It never supplies a human answer.
+
+For a paired comparison, extract the historical sources without switching branches. The benchmark loads the historical agent with the current harness, dependencies and provider adapter. These commands use PowerShell in a clean checkout with a running local compatible server.
+
+```powershell
+New-Item -ItemType Directory -Force .qa
+git archive --format=zip --output=.qa/baseline.zip 6a9d29ddf23b779c6beaf2f3818e97a1b39061e5 src
+Expand-Archive .qa/baseline.zip .qa/baseline-0.2.0
+$env:OPENAGENT_WSL_DISTRO = 'Ubuntu'
+$modelArgs = @('--provider', 'compatible', '--model', 'qwen3', '--base-url', 'http://127.0.0.1:8080/v1')
+bun run evaluate --live --id bug-page_count --baseline @modelArgs
+bun run evaluate --live --id bug-page_count @modelArgs
+```
+
+Replace the ID with `understanding-revenue` for the second sample. Use `--category` or `--limit` to select other cases. A nonzero exit indicates a failure. Model weights and a server are separate prerequisites.
+
+### Live evidence
+
+The local Qwen3-0.6B Q8_0 model ran through llama.cpp b13880 with reasoning disabled and temperature zero. In the paired sample, both versions failed the pagination example after one repair. For revenue lookup v0.2.0 invented a C# filename. The initial v0.3.0 run found `services/revenue.ts` but returned JSON, failing the exact-format rule.
+
+| Paired sample | v0.2.0 elapsed / tokens | Initial v0.3.0 elapsed / tokens |
+| --- | --- | --- |
+| Pagination | 94.0 s / 7,165 | 117.6 s / 5,692 |
+| Revenue lookup | 27.2 s / 1,520 | 29.2 s / 1,833 |
+
+After separating source excerpts from response instructions, the final v0.3.0 rerun again scored 0/2. Pagination failed verification (127.6 s, 5,730 tokens). The correct revenue path appeared in a sentence instead of the required path-only reply (37.7 s, 1,875 tokens). Other local tests ran concurrently during the rerun, so the timings are indicative only.
+
+Neither sample needed human input. Local inference was unpriced. A separate live `debug` smoke test began with an actual failing WSL check, asked the model to write the specified value to a disposable file and passed the same check after the edit. This verifies the tool loop for a simple instructed repair. These runs cannot establish general coding accuracy or a release-wide improvement. No cloud account or paid provider was used.
+
 ## Version 0.2.0
 
 The Windows release checks use Bun 1.5.0, Node 26.15.0 and Ubuntu WSL 2. Live inference was exercised locally with Qwen3-0.6B Q8_0 and llama.cpp b13880 through the OpenAI-compatible adapter. The provider probe required a structured tool call with a validated argument and a streamed reply containing a fresh random code. A separate strict task in a disposable sample project initially returned without creating the requested file. The shell check failed, the model used the write tool after receiving that error, and the repeated WSL check passed. This is one small end-to-end example. It does not establish performance on general coding tasks or compatibility with cloud accounts.

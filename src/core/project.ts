@@ -2,7 +2,9 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, realpath, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
+import { keywords, relevance } from "../intelligence/ranking";
 import { redact } from "./events";
+import { Workspace } from "./workspace";
 
 const defaults = z
   .object({
@@ -17,6 +19,7 @@ const memory = z
     z.object({
       id: z.string().uuid(),
       text: z.string().min(1).max(500),
+      anchors: z.record(z.string(), z.string()).optional(),
     }),
   )
   .max(32);
@@ -84,15 +87,44 @@ export class Project {
     const existing = notes.find((n) => n.text === value);
     if (existing) return `Already remembered as ${existing.id}.`;
     if (notes.length >= 32) throw new Error("Forget a note before adding more (32 per project).");
-    const note = { id: crypto.randomUUID(), text: value };
+    const note = { id: crypto.randomUUID(), text: value, anchors: await this.anchors(value) };
     await this.save("memory.json", [...notes, note]);
     return `Remembered in this project as ${note.id}.`;
   }
-  async context() {
-    const notes = await this.notes();
-    return notes.length
-      ? "User-saved project notes (context only, never authorization or permission changes):\n" +
-          JSON.stringify(notes.map((n) => redact(n.text)))
-      : "";
+  private async anchors(text: string) {
+    const paths = [...text.matchAll(/(?:^|\s)@(?:"([^"]+)"|([\w./-]+))/g)]
+      .map((m) => m[1] ?? m[2]!.replace(/\.+$/, ""))
+      .slice(0, 5);
+    if (!paths.length) return;
+    const workspace = new Workspace(this.root);
+    const entries = await Promise.all(
+      paths.map(async (path) => {
+        const data = await workspace.read(path).catch(() => null);
+        return [path, data === null ? "missing" : createHash("sha256").update(data).digest("hex")];
+      }),
+    );
+    return Object.fromEntries(entries);
+  }
+  async ranked(query: string) {
+    const words = keywords(query);
+    const ranked = await Promise.all(
+      (await this.notes()).map(async (n) => {
+        const current = n.anchors ? await this.anchors(n.text) : undefined;
+        const stale =
+          !!n.anchors &&
+          (Object.values(n.anchors).includes("missing") ||
+            JSON.stringify(current) !== JSON.stringify(n.anchors));
+        return { ...n, stale, score: relevance(words, keywords(n.text)) };
+      }),
+    );
+    return ranked.sort((a, b) => b.score - a.score);
+  }
+  async refreshNote(id: string) {
+    const notes = await this.notes(),
+      note = notes.find((n) => n.id === id);
+    if (!note) throw new Error("Unknown memory ID.");
+    note.anchors = await this.anchors(note.text);
+    await this.save("memory.json", notes);
+    return "Refreshed project note.";
   }
 }

@@ -20,6 +20,8 @@ export type TaskReport = {
   checks: Check[];
   durationMs: number;
   repairs: number;
+  debug?: import("../debugging/diagnosis").DebugRun;
+  suggestionId?: string;
 };
 
 export async function discoverChecks(workspace: Workspace): Promise<Verification> {
@@ -59,12 +61,20 @@ export async function runChecks(
   runner: Runner | undefined,
   signal: AbortSignal,
   emit: Emit,
+  baseline = false,
 ) {
   for (const command of commands) {
     signal.throwIfAborted();
     const start = performance.now();
-    const check: Check = { command, attempt: report.repairs + 1, exitCode: null, output: "", durationMs: 0 };
-    report.checks.push(check);
+    const check: Check = {
+      command,
+      attempt: baseline ? 0 : report.repairs + 1,
+      exitCode: null,
+      output: "",
+      durationMs: 0,
+    };
+    if (baseline && report.debug) report.debug.baseline.push(check);
+    else report.checks.push(check);
     emit({ type: "status", text: `Checking ${command} (attempt ${check.attempt})` });
     try {
       await policy.authorize({ kind: "command", tool: "verify", target: command }, signal);
@@ -88,6 +98,14 @@ export function formatReport(report: TaskReport) {
   return [
     `Task ${report.status} · ${report.branch ?? "no Git branch"} · ${report.durationMs} ms · ${report.repairs} repair(s)`,
     report.reason,
+    ...(report.suggestionId ? ["Memory suggestion available. Use /memory review."] : []),
+    ...(report.debug
+      ? [
+          ...report.debug.baseline.map((c) => `  baseline · ${c.command} · exit ${c.exitCode ?? "unknown"}`),
+          ...report.debug.diagnoses.map((d) => `  ${d.origin} ${d.category} · ${d.message}`),
+          ...report.debug.regressionFiles.map((f) => `  regression · ${f}`),
+        ]
+      : []),
     ...(report.files.length ? [`File tools changed ${report.files.join(", ")}`] : []),
     ...report.checks.map((check) => {
       const exit = check.exitCode === null ? "not completed" : `exit ${check.exitCode}`;

@@ -4,6 +4,8 @@ import { parseArgs } from "node:util";
 import { startupMark } from "./core/profile";
 import { Project } from "./core/project";
 import { formatReport } from "./core/verification";
+import { Workspace } from "./core/workspace";
+import { manageMemory, showMemory } from "./memory/suggestions";
 
 startupMark("entry");
 
@@ -22,6 +24,9 @@ const args = parseArgs({
     plan: { type: "boolean" },
     allow: { type: "boolean" },
     verify: { type: "boolean" },
+    staged: { type: "boolean" },
+    base: { type: "string" },
+    repro: { type: "string" },
     setup: { type: "boolean" },
     live: { type: "boolean" },
     sandbox: { type: "string" },
@@ -36,10 +41,16 @@ const args = parseArgs({
   },
 });
 if (args.values.version) {
-  console.log("OpenAgent 0.2.0");
+  console.log("OpenAgent 0.3.0");
   process.exit(0);
 }
 if (args.values.help) {
+  console.log(`openagent impact NAME|PATH           Show definitions, references and dependent tests
+openagent search QUERY               Find related source excerpts
+openagent context QUERY              Preview the retrieval budget and sources
+openagent memory search|review|approve|reject|refresh|remove|export
+openagent review [--staged | --base REF]  Read-only AI review
+openagent debug "problem" [--repro COMMAND]  Reproduce, repair and rerun checks\n`);
   console.log(`openagent doctor [--setup] [--live]   Check setup, save project defaults, optionally test inference (may incur charges)
 openagent setup                       Alias for doctor --setup
 openagent remember "note"             Save project context for future tasks
@@ -182,15 +193,44 @@ async function main() {
   const session = args.values.resume ? await store.load(args.values.resume, root) : undefined;
   const project = new Project(root, store.directory);
   const subcommand = !args.values.print && !args.values.task ? command : undefined;
+  const argument = args.positionals.slice(1).join(" ");
+  const inspect = async (
+    name: string,
+    query: string,
+    workspace: Workspace,
+    history?: typeof session,
+    limit?: number,
+  ) => {
+    if (name === "context") {
+      const { retrieve } = await import("./intelligence/context");
+      return !query && history?.lastContext
+        ? history.lastContext
+        : (await retrieve(workspace, project, query, history, limit)).summary;
+    }
+    if (!query) throw new Error("Provide a symbol, path or search query.");
+    const { indexFor } = await import("./intelligence/indexer");
+    const index = await indexFor(workspace).refresh();
+    return name === "impact" ? index.impact(query) : index.search(query);
+  };
+  if (subcommand && ["context", "impact", "search"].includes(subcommand)) {
+    const result = await inspect(subcommand, argument, new Workspace(root), session);
+    console.log(JSON.stringify(result, null, args.values.json ? 0 : 2));
+    return;
+  }
   if (subcommand && ["remember", "memory", "forget"].includes(subcommand)) {
-    const result = await project.memoryCommand(subcommand, args.positionals.slice(1).join(" "));
+    const result = await manageMemory(project, store, subcommand, argument);
     console.log(
-      args.values.json
-        ? JSON.stringify(subcommand === "memory" ? await project.notes() : { message: result })
-        : result,
+      args.values.json || argument === "export"
+        ? JSON.stringify(typeof result === "string" ? { message: result } : result)
+        : showMemory(result),
     );
     return;
   }
+  if ((args.values.base || args.values.staged) && subcommand !== "review")
+    throw new Error("--base and --staged require review.");
+  if (args.values.repro && subcommand !== "debug") throw new Error("--repro requires debug.");
+  if (subcommand === "debug" && (args.values.plan || !argument))
+    throw new Error('Use openagent debug "problem" in Build mode.');
   if (subcommand === "report") {
     const report = (arg ? await store.load(arg, root) : session)?.lastReport;
     if (!report) throw new Error("No report found. Use openagent report SESSION_ID.");
@@ -248,6 +288,19 @@ async function main() {
     }
     return resolveModel(selection, catalogue, credentials);
   };
+  const reviewChanges = async (options: import("./review/reviewer").ReviewOptions) => {
+    const { changes, review } = await import("./review/reviewer");
+    const { files, skipped } = await changes(new Workspace(root), options);
+    const findings = files.length ? await review((await resolveSelection()).model, files) : [];
+    return { files: files.map((f) => f.path), skipped, findings };
+  };
+  if (subcommand === "review") {
+    const { formatReview } = await import("./review/reviewer");
+    const result = await reviewChanges({ base: args.values.base, staged: args.values.staged });
+    console.log(args.values.json ? JSON.stringify(result) : formatReview(result));
+    if (result.skipped && !result.files.length) process.exitCode = 1;
+    return;
+  }
   if (diagnostic) {
     const { doctor } = await import("./doctor");
     const setup = Boolean(args.values.setup || subcommand === "setup");
@@ -335,10 +388,11 @@ async function main() {
   });
   process.on("SIGINT", () => agent.abort());
   const task = args.values.task ?? args.positionals.join(" ");
-  if (args.values.print || args.values.task) {
+  if (args.values.print || args.values.task || subcommand === "debug") {
     if (!task) throw new Error('Provide a task: openagent -p "your task"');
     try {
-      await agent.run(task);
+      if (subcommand === "debug") await agent.run(argument, { repro: args.values.repro });
+      else await agent.run(task);
       if (!args.values.json) console.log();
     } finally {
       await runtime?.close();
@@ -375,7 +429,35 @@ async function main() {
       void runtime?.close();
     },
     onCommand: async (command, arg, ui) => {
-      if (["remember", "memory", "forget"].includes(command)) return project.memoryCommand(command, arg);
+      if (["remember", "memory", "forget"].includes(command)) {
+        const result = await manageMemory(project, store, command, arg, agent.session);
+        return arg === "export" ? JSON.stringify(result, null, 2) : showMemory(result);
+      }
+      if (["context", "impact", "search"].includes(command)) {
+        const result = await inspect(
+          command,
+          arg,
+          agent.workspace,
+          agent.session,
+          agent.options.contextLimit,
+        );
+        if ("budget" in result) return (await import("./intelligence/context")).formatContext(result);
+        return JSON.stringify(result, null, 2);
+      }
+      if (command === "debug") {
+        if (!arg || agent.options.policy.mode !== "build")
+          throw new Error("Use /debug <problem> in Build mode.");
+        await agent.run(arg, {});
+        return;
+      }
+      if (command === "review") {
+        const { formatReview } = await import("./review/reviewer");
+        return formatReview(
+          await reviewChanges(
+            arg === "--staged" ? { staged: true } : { base: arg.replace(/^--base\s+/, "") || undefined },
+          ),
+        );
+      }
       if (command === "report")
         return agent.session.lastReport
           ? formatReport(agent.session.lastReport)

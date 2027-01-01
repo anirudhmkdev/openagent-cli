@@ -239,6 +239,16 @@ async function inspect() {
     return;
   }
   if (stage === "map" && view.includes("Project map")) {
+    stage = "context";
+    send("/context");
+    return;
+  }
+  if (stage === "context" && view.includes("Context estimate")) {
+    stage = "impact";
+    send("/impact add");
+    return;
+  }
+  if (stage === "impact" && view.includes("math.ts") && view.includes("references")) {
     stage = "provider";
     send("/models");
     return;
@@ -274,6 +284,8 @@ async function inspect() {
     return;
   }
   if (stage === "undo" && view.includes("Restored")) {
+    // ConPTY can deliver multiple frames while an asynchronous filesystem check is pending.
+    stage = "checking-undo";
     if ((await readFile(join(root, "answer.txt"), "utf8")) !== "41")
       throw new Error("Terminal undo did not restore the file.");
     stage = "new";
@@ -291,6 +303,7 @@ async function inspect() {
     return;
   }
   if (stage === "resumed" && view.includes("Resumed")) {
+    stage = "reading-sessions";
     for (const file of await readdir(sessions)) {
       if (file.endsWith(".json")) {
         const session = JSON.parse(await readFile(join(sessions, file), "utf8"));
@@ -307,6 +320,7 @@ async function inspect() {
     return;
   }
   if (stage === "deleted" && view.includes("Session deleted.")) {
+    stage = "checking-deletion";
     if (!deletedId || (await readdir(sessions)).includes(`${deletedId}.json`))
       throw new Error("Session deletion did not remove saved history.");
     stage = "exit";

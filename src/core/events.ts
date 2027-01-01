@@ -18,6 +18,7 @@ export type AgentEvent =
   | { type: "usage"; inputTokens: number; outputTokens: number; cost: number }
   | { type: "request"; overheadMs: number }
   | { type: "report"; report: TaskReport }
+  | { type: "context"; summary: import("../intelligence/context").ContextSummary }
   | { type: "done"; interrupted: boolean }
   | { type: "error"; error: string };
 export type Todo = { text: string; status: "pending" | "in_progress" | "done" };

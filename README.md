@@ -2,7 +2,7 @@
 
 A Bun and TypeScript terminal coding agent with OpenTUI Solid, Vercel AI SDK, explicit permissions, and project-bound sessions.
 
-Version 0.2.0 adds live provider diagnostics, automatic checks with bounded repairs, project memory, project setup, and branch-aware task reports.
+Version 0.3.0 adds code search and change impact analysis, automatic context selection, reviewable memory suggestions, regression-driven debugging, read-only Git review and a 100-task evaluation suite.
 
 ## Install and run
 
@@ -104,6 +104,11 @@ Mention `@src/main.ts` or `@"path with spaces.ts"` to attach file contents. Repo
 | `/delete-session [ID]` | Delete saved history after confirmation |
 | `/checkpoint [label]`, `/checkpoints`, `/undo` | Create/select/restore file-tool checkpoints |
 | `/map` | Compact source symbol/import map |
+| `/impact NAME`, `/search QUERY` | Inspect affected files and tests or find relevant source excerpts |
+| `/context [QUERY]` | Inspect the last retrieval or preview a query |
+| `/memory review`, `/memory approve ID`, `/memory reject ID` | Decide which suggested notes to keep |
+| `/debug PROBLEM` | Run project checks, reproduce a failure, repair and verify |
+| `/review [--staged or --base REF]` | Request a read-only review of Git changes |
 | `/compact` | Summarize older complete exchanges with the selected model |
 | `/skills`, `/agents` | List discovered extensions |
 | `/usage`, `/refresh`, `/help`, `/exit` | Usage, catalogue refresh, help, exit |
@@ -121,15 +126,50 @@ openagent --resume SESSION_ID
 
 Without `--allow`, headless mutations fail closed. `--allow` authorizes tool actions for that invocation. `--json` emits newline-delimited events to stdout; diagnostics go to stderr. Exit status is nonzero on task failure. Do not wrap untrusted external requests in an unrestricted `--allow --sandbox host` service.
 
+### Understand the project
+
+```sh
+openagent search "where are failed checks retried"
+openagent impact runChecks
+openagent impact src/core/verification.ts
+openagent context "change the repair limit" --json
+```
+
+These commands run locally without model inference. The TypeScript compiler parses JavaScript and TypeScript and resolves symbol references in memory. A graph follows relative imports to downstream files and likely tests. Other supported languages use simpler declaration matching. Dynamic imports with computed paths, custom aliases and external packages can leave gaps. The index reuses unchanged entries within the running process, with limits of 2,500 files, 192 KB per file and 16 million characters overall. Use grep for files outside the index.
+
+Search ranks identifiers, related terms and neighboring modules locally. On each model task, OpenAgent can send the selected provider up to six relevant source excerpts and six approved notes. It skips explicitly attached paths and duplicate excerpts. Automatic retrieval has a separate budget of up to 3,000 estimated tokens or 16% of the context window, reduced as history grows. Use `/context` to see the selected paths, memory IDs and token estimates. Explicit file attachments are separate. Compaction retains recent explicit constraints such as lines starting with “Never” or “Do not”.
+
 ### Project memory
 
 ```sh
 openagent remember "Use the existing database migration helpers."
 openagent memory
+openagent memory review
+openagent memory approve SUGGESTION_ID
+openagent memory reject SUGGESTION_ID
+openagent memory search migration
+openagent memory refresh MEMORY_ID
+openagent memory export --json
+openagent memory remove MEMORY_ID
 openagent forget MEMORY_ID
 ```
 
-Only explicit notes are saved. Up to 32 notes of 500 characters each are kept per canonical project directory under the session data directory's `projects` folder. Notes are plain text sent to the selected model on each task, across sessions and branches in this checkout. Keep secrets out of them. Forgetting a note removes it from future context, but does not erase previous conversations. Notes cannot grant tool permissions.
+`remember` saves a note directly. OpenAgent can also suggest a preference or a verified repair. Suggestions stay in the originating session until approved or rejected. Review their text before approving. An approved note mentioning `@src/db.ts` or `@"path with spaces.ts"` becomes stale when the file changes or disappears. Stale notes stay out of model context. After checking the updated file and note, use `memory refresh` to accept the current contents.
+
+Up to 32 notes of 500 characters each are kept as plain text per canonical project directory under the session data directory's `projects` folder. Approved notes are shared across sessions and branches in this checkout. Keep secrets out of them. Removing a note prevents future retrieval while existing conversations retain their history. Notes cannot grant tool permissions.
+
+### Debug or review a change
+
+```sh
+openagent debug "Empty carts cause an exception" --repro "bun test tests/cart.test.ts" --allow --json
+openagent review
+openagent review --staged --json
+openagent review --base origin/feature-start
+```
+
+Debug runs the reproduction command and configured checks first. If they all pass, the agent must introduce a failing regression test before editing production files. The runtime keeps that test fixed during repair and rejects a passing reproduction or a recognized compilation or dependency failure. If a baseline check already fails, repair can begin directly. Reports include baseline exits, stack locations when available, and new or repeated failure signatures. Repeated identical failures stop the loop. Use only trusted commands and configure a model first.
+
+Review sends filtered diffs to the selected model without agent tools or project hooks. The default compares the working tree with HEAD, including staged and visible untracked files. `--staged` examines only the index. `--base REF` compares the working tree with the merge base of REF and HEAD. Findings must cite changed locations and include severity, an explanation and a suggested correction. Check the skipped count for protected, binary or oversized changes. A review is limited to 50 files and 48,000 diff characters.
 
 ### Automatic checks and task reports
 
@@ -205,8 +245,13 @@ bun run lint
 bun test
 bun run build
 bun run bench
+bun run bench:retrieval
+bun run evaluate --list
+bun run evaluate --validate
 node scripts/pty-existing-terminal.mjs
 ```
+
+The 100 small tasks cover fixes, features, refactors, debugging, review, test writing and code comprehension. Validation checks the grading controls without a model. Python tasks need Python 3 and bubblewrap on Linux or in the configured WSL distribution. To measure a model, run `bun run evaluate --live --id bug-page_count --provider ollama --model MODEL_ID`. Omit `--id` to run the whole set. Live runs use the selected provider and may incur charges. See [verification](docs/VERIFICATION.md) for the v0.2.0 comparison and scoring limits.
 
 On restricted Windows runners, junction/process integration tests need normal local filesystem/process access. WSL isolation checks are opt-in with `OPENAGENT_TEST_WSL=1`; they target the test fixture in the Ubuntu distribution. `OPENAGENT_PROFILE=1` prints diagnostic startup milestones. The source TUI tests use OpenTUI's own renderer and input/mouse drivers.
 
