@@ -48,6 +48,7 @@ const server = createServer(async (req, res) => {
   instructionsSeen ||= history.includes("Project fixture instructions");
   mentionsSeen ||= history.includes("export function add");
   questionAnswered ||= history.includes("Yes");
+  const summarizing = history.includes("Summarize this coding conversation for continuation");
   if (!body.stream) {
     summaryCalled = true;
     res.setHeader("Content-Type", "application/json");
@@ -73,7 +74,8 @@ const server = createServer(async (req, res) => {
     return;
   }
   const followup = body.messages.at(-1)?.content?.includes?.("Continue with the selected model");
-  const next = !followup ? tools[step++] : undefined;
+  if (summarizing) summaryCalled = true;
+  const next = !followup && !summarizing ? tools[step++] : undefined;
   const delta = next
     ? {
         tool_calls: [
@@ -85,7 +87,13 @@ const server = createServer(async (req, res) => {
           },
         ],
       }
-    : { content: followup ? "Followup verified." : "Terminal workflow verified." };
+    : {
+        content: summarizing
+          ? "The task edited answer.txt to 42 and verified it. The user answered Yes."
+          : followup
+            ? "Followup verified."
+            : "Terminal workflow verified.",
+      };
   const base = { id: randomUUID(), object: "chat.completion.chunk", created: 1, model: "fixture" };
   res.setHeader("Content-Type", "text/event-stream");
   res.end(
@@ -103,7 +111,7 @@ await writeFile(
         id: "fixture",
         name: "Fixture Provider",
         npm: "@ai-sdk/openai-compatible",
-        api: baseURL,
+        api: "http://127.0.0.1:1/v1",
         env: [],
         models: {
           fixture: {
@@ -127,7 +135,7 @@ const terminal = pty.spawn(
     "--cwd",
     root,
     "--provider",
-    "compatible",
+    "fixture",
     "--model",
     "fixture",
     "--base-url",
@@ -173,7 +181,7 @@ async function inspect() {
   const view = frame(),
     lines = view.split("\n");
   if (!view.includes("Permission required")) lastPermission = "";
-  if (stage === "boot" && view.includes("Ask OpenAgent")) {
+  if (stage === "boot" && view.includes("Ask anything")) {
     stage = "mention";
     terminal.write("Fix answer and verify @ma\t");
     return;
@@ -236,6 +244,29 @@ async function inspect() {
     return;
   }
   if (stage === "followup" && view.includes("Followup verified.") && view.includes("○ ready")) {
+    stage = "account-provider";
+    send("/models");
+    return;
+  }
+  if (stage === "account-provider" && view.includes("Choose provider")) {
+    stage = "account-model";
+    terminal.write("4");
+    return;
+  }
+  if (stage === "account-model" && view.includes("Your input")) {
+    stage = "account-selected";
+    terminal.write("fixture-subscription\r");
+    return;
+  }
+  if (stage === "account-selected" && view.includes("Selected chatgpt/fixture-subscription")) {
+    stage = "account-back";
+    send("/model fixture/fixture");
+    return;
+  }
+  if (
+    stage === "account-back" &&
+    view.lastIndexOf("Selected fixture/fixture") > view.lastIndexOf("Selected chatgpt/fixture-subscription")
+  ) {
     stage = "compact";
     send("/compact");
     return;
@@ -250,7 +281,12 @@ async function inspect() {
     send("/undo");
     return;
   }
-  if (stage === "undo" && view.includes("Restored")) {
+  if (stage === "undo" && view.includes("Restore checkpoint?")) {
+    stage = "undo-confirmed";
+    terminal.write("1");
+    return;
+  }
+  if (stage === "undo-confirmed" && view.includes("Restored")) {
     if ((await readFile(join(root, "answer.txt"), "utf8")) !== "41")
       throw new Error("Terminal undo did not restore the file.");
     stage = "new";
@@ -262,16 +298,22 @@ async function inspect() {
     send("/sessions");
     return;
   }
-  if (stage === "sessions" && view.includes("Resume session")) {
+  if (stage === "sessions" && view.includes("List and resume")) {
+    stage = "resume-picker";
+    terminal.write("1");
+    return;
+  }
+  if (stage === "resume-picker" && view.includes("Resume session")) {
+    if (!view.includes("Fix answer and verify @math.ts")) return;
     stage = "resumed";
-    terminal.write("\r");
+    terminal.write(view.includes("› 1 Fix answer") ? "1" : "2");
     return;
   }
   if (stage === "resumed" && view.includes("Resumed")) {
     for (const file of await readdir(sessions)) {
       if (file.endsWith(".json")) {
         const session = JSON.parse(await readFile(join(sessions, file), "utf8"));
-        if (session.title !== "New session") deletedId = session.id;
+        if (session.id && session.title !== "New session") deletedId = session.id;
       }
     }
     stage = "delete";
@@ -331,7 +373,7 @@ async function finish(error) {
     console.error(err);
     process.exitCode = 1;
   } finally {
-    terminal.kill();
+    if (error) terminal.kill();
     screen.dispose();
     server.closeAllConnections();
     server.close();

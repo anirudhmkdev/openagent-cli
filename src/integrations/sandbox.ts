@@ -1,7 +1,8 @@
 import { access, readdir, realpath } from "node:fs/promises";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import type { Emit } from "../core/events";
 import { hostCommand } from "../core/tools";
+import { protectedName } from "../core/workspace";
 
 export type SandboxLevel = "restricted" | "readonly" | "workspace" | "host";
 export class CommandSandbox {
@@ -91,19 +92,45 @@ export class CommandSandbox {
         args.push("--ro-bind", path, path);
     }
     args.push(readonly ? "--ro-bind" : "--bind", source, "/workspace");
-    // Hide common project credentials, preserve Git metadata as read-only.
-    for (const entry of await readdir(this.root, { withFileTypes: true })) {
-      const target = `/workspace/${entry.name}`,
-        original = `${source}/${entry.name}`;
-      if (entry.name === ".git") args.push("--ro-bind", original, target);
-      else if (entry.isDirectory() && [".ssh", ".aws", ".openagent", ".codex"].includes(entry.name))
-        args.push("--tmpfs", target);
-      else if (
-        entry.isFile() &&
-        /^(?:\.env(?:\..*)?|\.npmrc|credentials\.json|auth\.json)$|\.(?:pem|key|p12|pfx)$/i.test(entry.name)
-      )
-        args.push("--ro-bind", "/dev/null", target);
-    }
+    // Mask protected names throughout nested projects, not only at the mount root.
+    let visited = 0;
+    const mask = async (directory: string, prefix = "") => {
+      for (const entry of await readdir(directory, { withFileTypes: true })) {
+        if (++visited > 200_000)
+          throw new Error("Sandbox protection scan exceeds 200000 entries; narrow the project root.");
+        const rel = prefix + entry.name,
+          target = `/workspace/${rel}`,
+          original = `${source}/${rel}`;
+        if (entry.name === ".git") {
+          args.push("--ro-bind", original, target);
+          continue;
+        }
+        if (
+          entry.isDirectory() &&
+          [
+            ".ssh",
+            ".aws",
+            ".openagent",
+            ".codex",
+            ".agents",
+            ".qa",
+            ".superpowers",
+            ".codebase-memory",
+          ].includes(entry.name)
+        ) {
+          args.push("--tmpfs", target);
+          continue;
+        }
+        if (protectedName.test(entry.name)) {
+          if (entry.isDirectory()) args.push("--tmpfs", target);
+          else if (!entry.isSymbolicLink()) args.push("--ro-bind", "/dev/null", target);
+          continue;
+        }
+        if (entry.isDirectory() && !entry.isSymbolicLink())
+          await mask(join(directory, entry.name), `${rel}/`);
+      }
+    };
+    await mask(this.root);
     args.push("--chdir", "/workspace", "/bin/bash", "--noprofile", "--norc", "-c", command);
     const result = await hostCommand(
       process.platform === "win32" ? dirname(this.root) : this.root,

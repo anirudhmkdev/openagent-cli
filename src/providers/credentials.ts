@@ -49,7 +49,10 @@ export class Credentials {
       if (credential.refresh) registerSecret(credential.refresh);
     }
     try {
-      await this.backend.set({ service: "OpenAgent", name: provider, value: JSON.stringify(credential) });
+      const value = JSON.stringify(credential);
+      await this.backend.set({ service: "OpenAgent", name: provider, value });
+      if ((await this.backend.get({ service: "OpenAgent", name: provider })) !== value)
+        throw new Error("Credential verification failed.");
     } catch {
       throw new Error("Could not save credential in OS credential store. No plaintext fallback was written.");
     }

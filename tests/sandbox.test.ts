@@ -17,10 +17,13 @@ test.skipIf(process.env.OPENAGENT_TEST_WSL !== "1")(
     const root = join(process.cwd(), ".qa", `sandbox-${crypto.randomUUID()}`);
     await mkdir(root, { recursive: true });
     await writeFile(join(root, ".env"), "SYNTHETIC_SECRET=hidden");
+    await mkdir(join(root, "nested"));
+    for (const name of [".netrc", "credentials", "id_rsa", "id_ed25519", ".env.local"])
+      await writeFile(join(root, "nested", name), "synthetic-secret");
     try {
       const sandbox = new CommandSandbox(root, "workspace", "Ubuntu");
       const result = await sandbox.run(
-        "test ! -e /mnt/c && test ! -s .env && printf sandbox-ok > result.txt && cat result.txt",
+        'test ! -e /mnt/c && test ! -s .env && for f in nested/.netrc nested/credentials nested/id_rsa nested/id_ed25519 nested/.env.local; do test ! -s "$f" || exit 51; done && printf sandbox-ok > result.txt && cat result.txt',
         new AbortController().signal,
         () => {},
       );

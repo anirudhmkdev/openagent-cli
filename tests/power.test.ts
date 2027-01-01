@@ -35,6 +35,7 @@ test("checkpoint rollback restores files and refuses external changes atomically
 test("session persistence is project-bound and deletion requires the owning project", async () => {
   const root = await mkdtemp(join(tmpdir(), "oa-session-"));
   try {
+    await Bun.write(join(root, "project", ".keep"), "");
     const store = new SessionStore(join(root, "sessions")),
       session = newSession(join(root, "project"));
     session.title = "Keep me";
@@ -102,6 +103,76 @@ test("a long single-task conversation can be compacted without orphaning tool re
   expect(JSON.stringify(result)).toContain("original task");
 });
 
+test("repeated compaction reduces a growing active task and bounds summarizer input", async () => {
+  const messages: any[] = [
+    { role: "user", content: "Original requirement: finish the parser" },
+    { role: "assistant", content: "I will inspect it." },
+    { role: "user", content: "Continue the active task" },
+  ];
+  for (let n = 0; n < 18; n++)
+    messages.push(
+      {
+        role: "assistant",
+        content: [
+          { type: "tool-call", toolCallId: `r${n}`, toolName: "read", input: { path: `source${n}.ts` } },
+        ],
+      },
+      {
+        role: "tool",
+        content: [
+          {
+            type: "tool-result",
+            toolCallId: `r${n}`,
+            toolName: "read",
+            output: { type: "text", value: "source-data ".repeat(5000) },
+          },
+        ],
+      },
+    );
+  let largest = 0;
+  const summarize = async (text: string) => {
+    largest = Math.max(largest, text.length);
+    return "Parser work is in progress; source files were inspected. Re-read before editing.";
+  };
+  const first = await compactMessages(messages, summarize, 8000);
+  expect(JSON.stringify(first).length).toBeLessThan(20000);
+  expect(largest).toBeLessThanOrEqual(8000);
+  const continued: any[] = [...first];
+  for (let n = 0; n < 12; n++)
+    continued.push(
+      {
+        role: "assistant",
+        content: [
+          { type: "tool-call", toolCallId: `next${n}`, toolName: "read", input: { path: "next.ts" } },
+        ],
+      },
+      {
+        role: "tool",
+        content: [
+          {
+            type: "tool-result",
+            toolCallId: `next${n}`,
+            toolName: "read",
+            output: { type: "text", value: "new data ".repeat(4000) },
+          },
+        ],
+      },
+    );
+  const second = await compactMessages(continued, summarize, 8000);
+  expect(JSON.stringify(second).length).toBeLessThan(20000);
+  expect(largest).toBeLessThanOrEqual(8000);
+  const calls = new Set(
+    second.flatMap((m) =>
+      Array.isArray(m.content)
+        ? m.content.filter((p: any) => p.type === "tool-call").map((p: any) => p.toolCallId)
+        : [],
+    ),
+  );
+  for (const m of second)
+    if (Array.isArray(m.content))
+      for (const p of m.content) if (p.type === "tool-result") expect(calls.has(p.toolCallId)).toBe(true);
+});
+
 test("skills and custom agents load from disk; configured hooks require authorization", async () => {
   const root = await mkdtemp(join(tmpdir(), "oa-extensions-"));
   try {
@@ -157,6 +228,21 @@ test("TypeScript language server publishes real diagnostics after an edit", asyn
   }
 }, 30000);
 
+test("diagnostics wait for semantic updates after an initial empty syntax report", async () => {
+  const root = await mkdtemp(join(tmpdir(), "oa-staged-lsp-")),
+    server = new LanguageServer(
+      [process.execPath, join(process.cwd(), "tests/fixtures/lsp-staged.ts")],
+      root,
+    );
+  try {
+    const diagnostics = await server.diagnostics(join(root, "test.ts"), "const value=1;", "typescript");
+    expect(diagnostics.map((d) => d.message)).toContain("semantic diagnostic after syntax phase");
+  } finally {
+    await server.close();
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+}, 10000);
+
 test("MCP stdio connects, exposes a tool, invokes it and closes the server", async () => {
   const mcp = new McpConnections();
   try {
@@ -166,11 +252,13 @@ test("MCP stdio connects, exposes a tool, invokes it and closes the server", asy
       new Policy("build", "auto"),
       () => {},
     );
+    expect(mcp.connectedNames()).toEqual(["fixture"]);
     const result = await tools.mcp_fixture_echo?.execute?.({ text: "hello MCP" }, {} as any);
     expect(JSON.stringify(result)).toContain("hello MCP");
   } finally {
     await mcp.close();
   }
+  expect(mcp.connectedNames()).toEqual([]);
 }, 10000);
 
 test("MCP Streamable HTTP connects and calls a real remote protocol endpoint", async () => {

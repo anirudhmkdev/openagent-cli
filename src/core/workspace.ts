@@ -1,22 +1,31 @@
-import { mkdir, readdir, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { realpathSync } from "node:fs";
+import { chmod, mkdir, readdir, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createTwoFilesPatch } from "diff";
+import type { RedoRecord } from "./checkpoints";
 
 const hidden =
   /^(?:\.git|\.openagent|\.qa|\.superpowers|\.codebase-memory|node_modules|\.next|dist|build|coverage|\.cache|\.aws|\.ssh|\.codex|\.agents)$/i;
-const protectedName =
+export const protectedName =
   /^(?:\.env(?:\..*)?|\.npmrc|\.netrc|credentials(?:\.json)?|auth\.json|id_(?:rsa|ed25519)|.*\.(?:pem|key|p12|pfx))$/i;
 export const excluded = (path: string) =>
   path.split(/[\\/]/).some((part) => hidden.test(part) || protectedName.test(part));
-export type Change = { path: string; before: string | null; after: string | null; diff: string };
+export type Change = {
+  path: string;
+  before: string | null;
+  after: string | null;
+  diff: string;
+  restorable?: boolean;
+};
 
 export class Workspace {
   readonly root: string;
   changes: Change[] = [];
+  redoRecords: RedoRecord[] = [];
   private cached?: { time: number; paths: string[] };
   private scanning?: Promise<string[]>;
   constructor(root: string) {
-    this.root = resolve(root);
+    this.root = realpathSync(resolve(root));
   }
   async path(path: string): Promise<string> {
     if (path.includes("\0") || excluded(path)) throw new Error(`Access to protected path: ${path}`);
@@ -59,13 +68,19 @@ export class Workspace {
   }
   async read(path: string, maxBytes = 512_000): Promise<string> {
     const target = await this.path(path);
-    if ((await stat(target)).size > maxBytes)
-      throw new Error(`File exceeds ${maxBytes} bytes; read a smaller file.`);
+    const metadata = await stat(target);
+    if (!metadata.isFile()) throw new Error("Only regular text files can be read.");
+    if (metadata.size > maxBytes) throw new Error(`File exceeds ${maxBytes} bytes; read a smaller file.`);
     const data = await readFile(target);
     if (data.includes(0)) throw new Error("Binary file; use a dedicated format tool.");
-    return data.toString("utf8");
+    try {
+      return new TextDecoder("utf-8", { fatal: true }).decode(data);
+    } catch {
+      throw new Error("File is not valid UTF-8; refusing a lossy text edit.");
+    }
   }
   async write(path: string, content: string): Promise<Change> {
+    if (Buffer.byteLength(content) > 512_000) throw new Error("Output exceeds 512000 bytes.");
     const target = await this.path(path);
     let before: string | null = null;
     try {
@@ -79,6 +94,7 @@ export class Workspace {
     const temp = `${target}.oa-${crypto.randomUUID()}.tmp`;
     try {
       await writeFile(temp, content, { flag: "wx" });
+      if (before !== null) await chmod(temp, (await stat(target)).mode);
       await rename(temp, target);
     } finally {
       await unlink(temp).catch(() => {});
@@ -91,6 +107,7 @@ export class Workspace {
       diff: createTwoFilesPatch(path, path, before ?? "", content, "before", "after"),
     };
     this.changes.push(change);
+    this.redoRecords.splice(0);
     return change;
   }
   async edit(path: string, oldText: string, newText: string): Promise<Change> {
@@ -98,7 +115,10 @@ export class Workspace {
     const content = await this.read(path);
     if (content.split(oldText).length !== 2)
       throw new Error("oldText must occur exactly once; read the current file and retry.");
-    return this.write(path, content.replace(oldText, newText));
+    return this.write(
+      path,
+      content.replace(oldText, () => newText),
+    );
   }
   async files(refresh = false): Promise<string[]> {
     if (!refresh && this.cached && performance.now() - this.cached.time < 2000) return this.cached.paths;
@@ -120,6 +140,7 @@ export class Workspace {
       diff: createTwoFilesPatch(path, "/dev/null", before, "", "before", "deleted"),
     };
     this.changes.push(change);
+    this.redoRecords.splice(0);
     return change;
   }
   private async scanFiles(): Promise<string[]> {

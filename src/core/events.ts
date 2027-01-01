@@ -13,7 +13,17 @@ export type AgentEvent =
   | { type: "output"; tool: string; text: string }
   | { type: "todo"; items: Todo[] }
   | { type: "status"; text: string }
-  | { type: "usage"; inputTokens: number; outputTokens: number; cost: number }
+  | { type: "mcp-status" }
+  | { type: "reply"; reply: import("./session").Reply }
+  | {
+      type: "usage";
+      inputTokens: number;
+      outputTokens: number;
+      cost: number;
+      cacheReadTokens?: number;
+      cacheWriteTokens?: number;
+      reasoningTokens?: number;
+    }
   | { type: "request"; overheadMs: number }
   | { type: "done"; interrupted: boolean }
   | { type: "error"; error: string };
@@ -36,3 +46,37 @@ export function safe<T>(value: T): T {
 }
 export const errorMessage = (error: unknown) =>
   redact(error instanceof Error ? error.message : String(error));
+
+export function streamingEmitter(sink: Emit): Emit {
+  const pending = new Map<string, { event: AgentEvent; text: string }>();
+  return (event) => {
+    if (event.type === "text" || event.type === "output") {
+      const key = event.type === "text" ? "text" : event.tool;
+      const text = redact((pending.get(key)?.text ?? "") + event.text);
+      const keep = Math.max(256, ...[...secrets].map((s) => s.length));
+      const split = Math.max(0, text.length - keep);
+      if (split) sink(safe({ ...event, text: text.slice(0, split) }));
+      pending.set(key, { event, text: text.slice(split) });
+      return;
+    }
+    if (["tool-result", "tool-error", "usage", "error", "done"].includes(event.type)) {
+      for (const { event: original, text } of pending.values())
+        if (text) {
+          let tail = text;
+          // A boundary may fall in the middle of a credential. Never release its prefix.
+          for (const secret of secrets) {
+            for (let n = Math.min(secret.length - 1, tail.length); n > 0; n--) {
+              if (tail.endsWith(secret.slice(0, n))) {
+                tail = `${tail.slice(0, -n)}[REDACTED]`;
+                break;
+              }
+            }
+          }
+          tail = tail.replace(/(?:sk-|gh[pousr]_)[\w-]*$/g, "[REDACTED]");
+          sink(safe({ ...original, text: tail } as AgentEvent));
+        }
+      pending.clear();
+    }
+    sink(safe(event));
+  };
+}

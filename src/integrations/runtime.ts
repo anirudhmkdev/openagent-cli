@@ -4,8 +4,10 @@ import { extname, join } from "node:path";
 import { tool } from "ai";
 import { z } from "zod";
 import type { Agent } from "../core/agent";
+import { abortable } from "../core/async";
 import { Checkpoints } from "../core/checkpoints";
 import { projectMap } from "../core/context";
+import type { Mode } from "../core/events";
 import { errorMessage, safe } from "../core/events";
 import { Extensions } from "./extensions";
 import type { LanguageServer } from "./lsp";
@@ -48,11 +50,30 @@ const configSchema = z
   })
   .strict();
 
+export async function configuredMcpServers(root: string, configPath?: string) {
+  const path = configPath ?? join(root, ".openagent", "config.json");
+  let text: string;
+  try {
+    text = await readFile(path, "utf8");
+  } catch (error) {
+    if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") return [];
+    throw error;
+  }
+  if (!text) return [];
+  return Object.keys(configSchema.parse(JSON.parse(text)).mcp);
+}
+export async function configuredMcpServerCount(root: string, configPath?: string) {
+  return (await configuredMcpServers(root, configPath)).length;
+}
+
 export class Runtime {
   readonly extensions: Extensions;
   readonly sandbox: CommandSandbox;
   private initialized = false;
+  private initializedMode?: Mode;
+  private baseSystem?: string;
   private connections?: McpConnections;
+  private failedMcp = new Set<string>();
   private servers = new Map<string, LanguageServer>();
   private config: z.infer<typeof configSchema> = configSchema.parse({});
   constructor(
@@ -62,23 +83,40 @@ export class Runtime {
   ) {
     this.extensions = new Extensions(agent.workspace.root);
     this.sandbox = new CommandSandbox(agent.workspace.root, level);
+    this.baseSystem = agent.options.system;
   }
   async initialize(signal?: AbortSignal) {
-    if (this.initialized) return;
+    if (this.initialized && this.initializedMode === this.agent.options.policy.mode) return;
+    if (this.initialized) await this.close();
     const agent = this.agent,
-      _emit = agent.options.emit;
-    const text = await readFile(
-      this.configPath ?? join(agent.workspace.root, ".openagent", "config.json"),
-      "utf8",
-    ).catch((error: any) => {
-      if (error.code !== "ENOENT") throw error;
-      return "";
-    });
+      _emit = agent.emit;
+    const text =
+      agent.options.policy.mode === "plan"
+        ? ""
+        : await readFile(
+            this.configPath ?? join(agent.workspace.root, ".openagent", "config.json"),
+            "utf8",
+          ).catch((error: any) => {
+            if (error.code !== "ENOENT") throw error;
+            return "";
+          });
     if (text) {
       const config = configSchema.parse(JSON.parse(text));
+      if (
+        (Object.keys(config.mcp).length || config.lsp) &&
+        agent.options.policy.level === "auto" &&
+        process.env.OPENAGENT_TRUST_HOST_EXTENSIONS !== "1"
+      )
+        throw new Error(
+          "Project MCP/LSP processes run on the HOST outside the command sandbox. --allow does not trust them. Review the configuration and environment mappings, then explicitly set OPENAGENT_TRUST_HOST_EXTENSIONS=1 to enable host extensions.",
+        );
       if (Object.keys(config.mcp).length || config.lsp || Object.keys(config.hooks).length)
         await agent.options.policy.authorize(
-          { kind: "extension", tool: "project-config", target: text },
+          {
+            kind: "extension",
+            tool: "project-config",
+            target: `Executable integration configuration. MCP stdio and LSP run on the HOST outside the ${this.level} command sandbox. MCP env entries map child variable names to the displayed host variable names. Hooks use the ${this.level} command sandbox.\n${text}`,
+          },
           signal,
         );
       this.config = config;
@@ -87,16 +125,22 @@ export class Runtime {
     await this.extensions.discover();
     signal?.throwIfAborted();
     agent.options.agents = this.extensions.agents;
+    agent.options.skills = this.extensions.skills.map((skill) => ({
+      name: skill.name,
+      description: skill.description,
+    }));
     if (this.extensions.skills.length || this.extensions.agents.length)
       agent.options.system = `${agent.options.system ?? ""}\nAvailable skills: ${this.extensions.skills.map((s) => `${s.name}: ${s.description}`).join("; ")}\nCustom agents: ${this.extensions.agents.map((a) => `${a.name}: ${a.description}`).join("; ")}`;
     agent.options.command = (command, signal, emit) => this.sandbox.run(command, signal, emit);
+    agent.options.commandShell =
+      this.level === "host" && process.platform === "win32" ? "PowerShell" : "bash";
     agent.options.beforeRun = (signal) =>
       this.extensions.runHook(
         "beforeTask",
         this.config.hooks.beforeTask ?? [],
         agent.options.policy,
         signal,
-        agent.options.emit,
+        agent.emit,
         this.level,
         agent.options.command,
       );
@@ -106,7 +150,7 @@ export class Runtime {
         this.config.hooks.afterTask ?? [],
         agent.options.policy,
         signal,
-        agent.options.emit,
+        agent.emit,
         this.level,
         agent.options.command,
       );
@@ -116,7 +160,7 @@ export class Runtime {
         this.config.hooks.afterEdit ?? [],
         agent.options.policy,
         signal,
-        agent.options.emit,
+        agent.emit,
         this.level,
         agent.options.command,
       );
@@ -124,11 +168,11 @@ export class Runtime {
       if (change?.after === null) return { path: change.path, diagnostics: [], status: "Deleted file." };
       if (change && this.config.lsp) {
         try {
-          const diagnostics = await this.diagnose(change.path);
-          agent.options.emit({ type: "output", tool: "diagnostics", text: JSON.stringify(diagnostics) });
+          const diagnostics = await this.diagnose(change.path, signal);
+          agent.emit({ type: "output", tool: "diagnostics", text: JSON.stringify(diagnostics) });
           return diagnostics;
         } catch (error) {
-          agent.options.emit({ type: "output", tool: "diagnostics", text: errorMessage(error) });
+          agent.emit({ type: "output", tool: "diagnostics", text: errorMessage(error) });
           return { error: errorMessage(error) };
         }
       }
@@ -137,17 +181,18 @@ export class Runtime {
       name: string,
       schema: z.ZodType,
       description: string,
-      execute: (input: any) => Promise<unknown>,
+      execute: (input: any, signal?: AbortSignal) => Promise<unknown>,
     ) =>
       tool({
         description,
         inputSchema: schema,
         execute: async (input: any, options: any) => {
+          options.abortSignal?.throwIfAborted();
           const id = options.toolCallId ?? crypto.randomUUID(),
             start = performance.now();
-          agent.options.emit(safe({ type: "tool-call", id, tool: name, input }));
-          const output = safe(await execute(input));
-          agent.options.emit({
+          agent.emit(safe({ type: "tool-call", id, tool: name, input }));
+          const output = safe(await execute(input, options.abortSignal));
+          agent.emit({
             type: "tool-result",
             id,
             tool: name,
@@ -174,27 +219,39 @@ export class Runtime {
         "diagnostics",
         z.object({ path: z.string() }),
         "Get language-server diagnostics for a project source file. Requires configured LSP.",
-        (i) => this.diagnose(i.path),
+        (i, signal) => this.diagnose(i.path, signal),
       ),
     };
     if (Object.keys(this.config.mcp).length) {
       const { McpConnections } = await import("./mcp");
+      await this.connections?.close();
+      this.failedMcp.clear();
       this.connections = new McpConnections();
-      for (const [name, config] of Object.entries(this.config.mcp))
-        Object.assign(
-          agent.options.extraTools,
-          await this.connections.connect(
-            name,
-            { ...config, cwd: agent.workspace.root } as McpConfig,
-            agent.options.policy,
-            (e) => agent.options.emit(e),
-            { signal, mutations: agent.options.mutations },
-          ),
-        );
+      for (const [name, config] of Object.entries(this.config.mcp)) {
+        try {
+          Object.assign(
+            agent.options.extraTools,
+            await this.connections.connect(
+              name,
+              { ...config, cwd: agent.workspace.root } as McpConfig,
+              agent.options.policy,
+              (e) => agent.emit(e),
+              { signal, mutations: agent.options.mutations },
+            ),
+          );
+        } catch (error) {
+          if (!signal?.aborted) this.failedMcp.add(name);
+          throw error;
+        }
+      }
     }
     this.initialized = true;
+    this.initializedMode = agent.options.policy.mode;
   }
-  async diagnose(path: string) {
+  async diagnose(path: string, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    if (this.agent.options.policy.mode === "plan")
+      throw new Error("Plan mode blocks executable diagnostics.");
     if (!this.config.lsp)
       throw new Error("Configure lsp in .openagent/config.json (or set lsp: true for TypeScript).");
     const full = await this.agent.workspace.path(path),
@@ -219,34 +276,94 @@ export class Runtime {
     const key = JSON.stringify(config);
     let server = this.servers.get(key);
     if (!server) {
-      await this.agent.options.policy.authorize({
-        kind: "extension",
-        tool: "lsp:start",
-        target: config.command.join(" "),
-      });
+      await this.agent.options.policy.authorize(
+        {
+          kind: "extension",
+          tool: "lsp:start",
+          target: `HOST execution outside the command sandbox: ${JSON.stringify(config.command)}`,
+        },
+        signal,
+      );
+      signal?.throwIfAborted();
       const { LanguageServer } = await import("./lsp");
       server = new LanguageServer(config.command, this.agent.workspace.root, config.initializationOptions);
       this.servers.set(key, server);
     }
-    return { path, diagnostics: await server.diagnostics(full, text, config.languageId) };
+    try {
+      return {
+        path,
+        diagnostics: await abortable(server.diagnostics(full, text, config.languageId), signal),
+      };
+    } catch (error) {
+      if (signal?.aborted) {
+        await server.close();
+        this.servers.delete(key);
+      }
+      throw error;
+    }
+  }
+  status() {
+    return {
+      mode: this.agent.options.policy.mode,
+      sandbox: this.level,
+      initialized: this.initialized,
+      configPath: this.configPath ?? join(this.agent.workspace.root, ".openagent", "config.json"),
+      skills: this.extensions.skills.length,
+      agents: this.extensions.agents.length,
+      hooks: Object.entries(this.config.hooks)
+        .filter(([, commands]) => commands?.length)
+        .map(([name, commands]) => `${name}:${commands!.length}`),
+      lspConfigured: Boolean(this.config.lsp),
+      lspRunning: this.servers.size,
+      mcp: this.connections?.connectedNames() ?? [],
+      mcpFailed: [...this.failedMcp],
+      mcpConfigured: Object.keys(this.config.mcp),
+    };
   }
   checkpoint(label: string) {
     this.agent.session.checkpoints ??= [];
     return new Checkpoints(this.agent.workspace, this.agent.session.checkpoints).create(label);
   }
-  async restore(id?: string) {
+  async restore(id?: string, redo = false) {
+    if (this.agent.options.policy.mode === "plan")
+      throw new Error("Plan mode blocks checkpoint restoration.");
     const checkpoints = this.agent.session.checkpoints ?? [],
       point = id
         ? checkpoints.find((c) => c.id === id)
         : [...checkpoints].reverse().find((c) => c.index < this.agent.workspace.changes.length);
-    if (!point) throw new Error("No checkpoint with changes is available.");
-    const result = await new Checkpoints(this.agent.workspace, checkpoints).restore(point);
-    await this.agent.save();
-    return result;
+    if (!point && !redo) throw new Error("No checkpoint with changes is available.");
+    try {
+      const manager = new Checkpoints(this.agent.workspace, checkpoints),
+        result = redo ? await manager.redo() : await manager.restore(point!);
+      this.agent.session.messages.push({
+        role: "user",
+        content: `${redo ? "Redid file edits from" : "Restored checkpoint"} ${result.checkpoint}. Files: ${result.files.join(", ")}. Re-read current files before further edits.`,
+      });
+      return result;
+    } catch (error) {
+      this.agent.session.messages.push({
+        role: "user",
+        content: `Checkpoint ${redo ? "redo" : "restore"} failed: ${errorMessage(error)}. Inspect current files and retained change history before continuing.`,
+      });
+      throw error;
+    } finally {
+      await this.agent.save();
+    }
   }
   async close() {
     await this.connections?.close();
     await Promise.all([...this.servers.values()].map((s) => s.close()));
     this.servers.clear();
+    this.connections = undefined;
+    this.failedMcp.clear();
+    this.initialized = false;
+    this.initializedMode = undefined;
+    this.config = configSchema.parse({});
+    this.agent.options.beforeRun = undefined;
+    this.agent.options.afterRun = undefined;
+    this.agent.options.afterEdit = undefined;
+    this.agent.options.extraTools = undefined;
+    this.agent.options.agents = undefined;
+    this.agent.options.system = this.baseSystem;
   }
 }

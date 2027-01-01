@@ -1,4 +1,4 @@
-import { readdir, readFile, realpath } from "node:fs/promises";
+import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import { isAbsolute, join, relative, sep } from "node:path";
 import type { Emit } from "../core/events";
 import type { Policy } from "../core/policy";
@@ -29,6 +29,15 @@ export class Extensions {
       rel = relative(root, actual);
     if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel))
       throw new Error("Extension path outside project.");
+    const normalized = rel.replaceAll("\\", "/");
+    if (
+      !/^(?:\.agents\/skills\/[^/]+\/SKILL\.md|\.openagent\/skills\/[^/]+\/SKILL\.md|\.openagent\/agents\/[^/]+\.md)$/.test(
+        normalized,
+      )
+    )
+      throw new Error("Extension target is outside designated instruction directories.");
+    if (!(await stat(actual)).isFile() || (await stat(actual)).size > 128_000)
+      throw new Error("Invalid or oversized extension file.");
     const text = await readFile(actual, "utf8");
     if (text.length > 128_000) throw new Error("Extension exceeds 128 KB.");
     return text;
@@ -74,13 +83,23 @@ export class Extensions {
     sandbox: string,
     runner?: (command: string, signal: AbortSignal, emit: Emit) => Promise<any>,
   ) {
+    if (policy.mode === "plan") return;
     for (const command of commands) {
       await policy.authorize({ kind: "extension", tool: `hook:${event}`, target: command }, signal);
       if (!runner && sandbox !== "host")
         throw new Error("Hooks require an enforcing sandbox backend or explicit --sandbox host.");
+      const callId = crypto.randomUUID();
+      emit({ type: "tool-call", id: callId, tool: `hook:${event}`, input: { command, sandbox } });
       const result = await (runner
         ? runner(command, signal, emit)
         : hostCommand(this.root, command, signal, emit));
+      emit({
+        type: "tool-result",
+        id: callId,
+        tool: `hook:${event}`,
+        output: result,
+        durationMs: 0,
+      });
       if (result.exitCode !== 0) throw new Error(`Hook ${event} failed with exit code ${result.exitCode}.`);
     }
   }

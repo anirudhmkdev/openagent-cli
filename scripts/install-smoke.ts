@@ -73,6 +73,7 @@ async function run(args: string[]) {
       ...process.env,
       OPENAGENT_DATA_DIR: sessions,
       OPENAGENT_CACHE_DIR: join(root, ".openagent", "cache"),
+      OPENAGENT_TRUST_HOST_EXTENSIONS: "1",
     },
     stdout: "pipe",
     stderr: "pipe",
