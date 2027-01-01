@@ -49,6 +49,26 @@ const server = createServer(async (req, res) => {
   mentionsSeen ||= history.includes("export function add");
   questionAnswered ||= history.includes("Yes");
   const summarizing = history.includes("Summarize this coding conversation for continuation");
+  if (!body.stream && history.includes("Write a short, specific session title")) {
+    res.setHeader("Content-Type", "application/json");
+    res.end(
+      JSON.stringify({
+        id: "title",
+        object: "chat.completion",
+        created: 1,
+        model: "fixture",
+        choices: [
+          {
+            index: 0,
+            message: { role: "assistant", content: "Fix answer and verify @math.ts" },
+            finish_reason: "stop",
+          },
+        ],
+        usage: { prompt_tokens: 45, completion_tokens: 8, total_tokens: 53 },
+      }),
+    );
+    return;
+  }
   if (!body.stream) {
     summaryCalled = true;
     res.setHeader("Content-Type", "application/json");
@@ -93,11 +113,14 @@ const server = createServer(async (req, res) => {
           : followup
             ? "Followup verified."
             : "Terminal workflow verified.",
+        ...(!summarizing && !followup
+          ? { reasoning_content: "Compare the file with the requested value." }
+          : {}),
       };
   const base = { id: randomUUID(), object: "chat.completion.chunk", created: 1, model: "fixture" };
   res.setHeader("Content-Type", "text/event-stream");
   res.end(
-    `data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta, finish_reason: null }] })}\n\ndata: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: {}, finish_reason: next ? "tool_calls" : "stop" }], usage: { prompt_tokens: 100, completion_tokens: 10, total_tokens: 110 } })}\n\ndata: [DONE]\n\n`,
+    `data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta, finish_reason: null }] })}\n\ndata: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: {}, finish_reason: next ? "tool_calls" : "stop" }], usage: { prompt_tokens: 100, completion_tokens: 10, total_tokens: 110, prompt_tokens_details: { cached_tokens: 40 }, completion_tokens_details: { reasoning_tokens: 3 } } })}\n\ndata: [DONE]\n\n`,
   );
 });
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -111,7 +134,7 @@ await writeFile(
         id: "fixture",
         name: "Fixture Provider",
         npm: "@ai-sdk/openai-compatible",
-        api: "http://127.0.0.1:1/v1",
+        api: baseURL,
         env: [],
         models: {
           fixture: {
@@ -138,8 +161,6 @@ const terminal = pty.spawn(
     "fixture",
     "--model",
     "fixture",
-    "--base-url",
-    baseURL,
     "--sandbox",
     "host",
   ],
@@ -213,12 +234,32 @@ async function inspect() {
     }
     return;
   }
-  if (stage === "run" && view.includes("Terminal workflow verified.") && view.includes("○ ready")) {
-    stage = "usage";
-    send("/usage");
+  if (stage === "run" && view.includes("Terminal workflow verified.") && view.includes("○ Ready")) {
+    if (
+      !view.includes("+ 1 thought") ||
+      !view.includes("tok/s") ||
+      !view.includes("40% cached") ||
+      !view.includes("0.3% context")
+    )
+      return;
+    if (
+      view.indexOf("+ 1 thought") > view.indexOf("Terminal workflow verified.") ||
+      view.indexOf("Terminal workflow verified.") > view.indexOf("tok/s")
+    )
+      throw new Error("Unexpected thought, reply and metadata order.");
+    stage = "thought";
+    await writeFile(join(project, ".qa/terminal-reply.txt"), view);
+    const row = lines.findIndex((line) => line.includes("+ 1 thought"));
+    const col = lines[row].indexOf("+ 1 thought") + 1;
+    terminal.write(`\u001b[<0;${col};${row + 1}M\u001b[<0;${col};${row + 1}m`);
     return;
   }
-  if (stage === "usage" && view.includes("input ·")) {
+  if (stage === "thought" && view.includes("Compare the file with the requested value.")) {
+    stage = "usage";
+    setTimeout(() => send("/usage"), 100);
+    return;
+  }
+  if (stage === "usage" && view.includes("USAGE") && view.includes("○ Ready")) {
     stage = "map";
     send("/map");
     return;
@@ -243,7 +284,7 @@ async function inspect() {
     send("Continue with the selected model.");
     return;
   }
-  if (stage === "followup" && view.includes("Followup verified.") && view.includes("○ ready")) {
+  if (stage === "followup" && view.includes("Followup verified.") && view.includes("○ Ready")) {
     stage = "account-provider";
     send("/models");
     return;
@@ -293,7 +334,18 @@ async function inspect() {
     send("/new");
     return;
   }
-  if (stage === "new" && view.includes("Started a new session")) {
+  if (stage === "new" && view.includes("New session ×") && view.includes("Ask anything")) {
+    stage = "closed";
+    const col = lines[0].indexOf("×") + 1;
+    terminal.write(`\u001b[<0;${col};1M\u001b[<0;${col};1m`);
+    return;
+  }
+  if (
+    stage === "closed" &&
+    lines[0].includes("Fix answer") &&
+    !lines[0].includes("New session") &&
+    lines[0].includes("Ready")
+  ) {
     stage = "sessions";
     send("/sessions");
     return;
@@ -313,7 +365,7 @@ async function inspect() {
     for (const file of await readdir(sessions)) {
       if (file.endsWith(".json")) {
         const session = JSON.parse(await readFile(join(sessions, file), "utf8"));
-        if (session.id && session.title !== "New session") deletedId = session.id;
+        if (session.id && session.messages?.length) deletedId = session.id;
       }
     }
     stage = "delete";
@@ -366,6 +418,8 @@ async function finish(error) {
       commands,
       undoVerified: true,
       sessionDeleteVerified: true,
+      thoughtExpanded: true,
+      newTabClosed: true,
     };
     await writeFile(join(project, ".qa/terminal-workflow.json"), JSON.stringify(report, null, 2));
     console.log(JSON.stringify(report, null, 2));

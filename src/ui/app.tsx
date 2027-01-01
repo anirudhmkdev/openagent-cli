@@ -6,7 +6,7 @@ import {
   type TextareaRenderable,
 } from "@opentui/core";
 import { extend, render, useKeyboard, usePaste, useRenderer, useTerminalDimensions } from "@opentui/solid";
-import { createEffect, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import type { Agent } from "../core/agent";
 import { estimateTokens } from "../core/context";
 import {
@@ -18,6 +18,7 @@ import {
   registerSecret,
 } from "../core/events";
 import { startupMark } from "../core/profile";
+import { defaultTitle } from "../core/session";
 import {
   DEFAULT_SETTINGS,
   type Settings,
@@ -32,11 +33,13 @@ import { resolveCommand } from "./commands";
 import { expandPastePlaceholders, makePastePlaceholder, PromptHistory, shouldAttachPaste } from "./composer";
 import {
   buildEntries,
+  contextLines,
   type Entry,
   formatUsage,
   groupEntries,
-  replyEntries,
+  replyMetadata,
   searchEntries,
+  thoughtEntry,
   timelineEntries,
 } from "./transcript";
 
@@ -181,7 +184,7 @@ export function App(props: AppProps) {
   const [expandedCompactions, setExpandedCompactions] = createSignal(new Set<string>());
   const [expandedThoughts, setExpandedThoughts] = createSignal(new Set<string>());
   const [sessionTabs, setSessionTabs] = createSignal<Tab[]>([]);
-  const [closedSessionIds, setClosedSessionIds] = createSignal(new Set<string>());
+  const [thinking, setThinking] = createSignal(false);
   const [notice, setNotice] = createSignal("");
   const [search, setSearch] = createSignal<{ query: string; ids: string[]; index: number }>();
   const history = new PromptHistory(
@@ -264,7 +267,7 @@ export function App(props: AppProps) {
     id: string = crypto.randomUUID(),
     tool?: string,
     detail?: string,
-  ) =>
+  ) => {
     setEntries((prev) => [
       ...prev.slice(-250),
       {
@@ -275,41 +278,25 @@ export function App(props: AppProps) {
         detail,
       },
     ]);
-  const refreshSessionTabs = async () => {
-    if (!props.loadSessions) return;
-    const saved = await props.loadSessions();
-    if (disposed) return;
-    const current = props.agent.session;
-    setSessionTabs([
-      {
-        id: current.id,
-        title: current.title,
-        updatedAt: current.updatedAt,
-      },
-      ...saved.filter((session) => session.id !== current.id),
-    ]);
+    if (role === "system" || role === "you") scroll?.scrollTo(Infinity);
+  };
+  const currentTab = () => {
+    const { id, title, createdAt, updatedAt } = props.agent.session;
+    return { id, title: title === defaultTitle(createdAt) ? "New session" : title, updatedAt };
   };
   const visibleSessionTabs = () => {
     revision();
-    const current = props.agent.session;
-    const tabs = [
-      {
-        id: current.id,
-        title: current.title,
-        updatedAt: current.updatedAt,
-      },
-      ...sessionTabs().filter((session) => session.id !== current.id),
-    ].filter((session) => !closedSessionIds().has(session.id));
-    return tabs.slice(0, 4);
+    const current = currentTab();
+    const tabs = sessionTabs();
+    if (!entries().length && !tabs.length) return [];
+    if (!tabs.some((tab) => tab.id === current.id)) return [current, ...tabs].slice(0, 4);
+    return tabs.map((tab) => (tab.id === current.id ? current : tab));
   };
   const showNotice = (message: string) => {
     setNotice(redact(message).replace(/\s+/g, " ").slice(0, 120));
     if (noticeTimer) clearTimeout(noticeTimer);
     noticeTimer = setTimeout(() => setNotice(""), 6000);
   };
-  onMount(() => {
-    void refreshSessionTabs().catch((error) => append("error", errorMessage(error)));
-  });
   const flush = () => {
     if (!stream) return;
     const delta = stream;
@@ -336,6 +323,7 @@ export function App(props: AppProps) {
   };
   const receive = (e: AgentEvent) => {
     if (e.type === "text") {
+      setThinking(false);
       stream += e.text;
       if (!flushTimer)
         flushTimer = setTimeout(() => {
@@ -346,7 +334,17 @@ export function App(props: AppProps) {
     }
     flush();
     setRevision((n) => n + 1);
+    if (e.type === "thought") {
+      const thought = thoughtEntry(crypto.randomUUID(), e.text, e.durationMs);
+      setEntries((previous) => {
+        const answer = previous.at(-1);
+        return answer?.role === "agent"
+          ? [...previous.slice(0, -1), thought, answer]
+          : [...previous, thought];
+      });
+    }
     if (e.type === "tool-call") {
+      setThinking(false);
       const preview = JSON.stringify(e.input);
       append(
         "tool",
@@ -379,15 +377,18 @@ export function App(props: AppProps) {
       setRevision((n) => n + 1);
     }
     if (e.type === "reply" && entries().at(-1)?.role === "agent")
-      setEntries((previous) => [...previous, ...replyEntries(e.reply)]);
-    if (e.type === "status") setStatus(e.text);
+      setEntries((previous) => [...previous, replyMetadata(e.reply)]);
+    if (e.type === "status") {
+      setThinking(e.text.startsWith("Step "));
+      setStatus(e.text);
+    }
     if (e.type === "done") {
       dialogEpoch++;
       if (dialog()) finish("deny");
       if (e.interrupted) setQueuedPrompts([]);
       setBusy(false);
       setStatus(e.interrupted ? "Interrupted" : "Ready");
-      void refreshSessionTabs().catch((error) => append("error", errorMessage(error)));
+      setThinking(false);
     }
   };
   props.agent.options.emit = receive;
@@ -545,7 +546,7 @@ export function App(props: AppProps) {
   };
   const jumpToEntry = (id: string) => {
     const run = () => {
-      if (disposed) return;
+      if (disposed || (search() && search()?.ids[search()!.index] !== id)) return;
       try {
         scroll?.scrollChildIntoView(id, {
           align: "start",
@@ -751,7 +752,9 @@ export function App(props: AppProps) {
     updateDraft();
   };
   const runPrompt = async (input: string) => {
-    append("you", input);
+    append("you", redact(input));
+    setThinking(true);
+    setStatus("Thinking");
     setBusy(true);
     try {
       await props.agent.run(input);
@@ -759,6 +762,7 @@ export function App(props: AppProps) {
       /* Agent emits its own error. */
     } finally {
       flush();
+      setThinking(false);
       setBusy(false);
       setStatus("Ready");
       setRevision((n) => n + 1);
@@ -779,9 +783,10 @@ export function App(props: AppProps) {
       drainingQueue = false;
     }
   };
-  const send = async () => {
-    let rawInput = composer.plainText.trim();
+  const send = async (control?: string, closing = false) => {
+    let rawInput = control ?? composer.plainText.trim();
     if (
+      !control &&
       slashOpen() &&
       (suggestionIndex() > 0 || !resolveCommand(rawInput.slice(1))) &&
       suggestions()[suggestionIndex()]
@@ -819,7 +824,7 @@ export function App(props: AppProps) {
       return;
     }
     if (busy() || dialog()) return;
-    history.add(rawInput);
+    if (!control) history.add(rawInput);
     composer.clear();
     setDraft("");
     setSuggestions([]);
@@ -1063,6 +1068,10 @@ export function App(props: AppProps) {
       setBusy(true);
       commandController = new AbortController();
       setStatus(`Opening /${dispatchCommand}…`);
+      const previous = visibleSessionTabs();
+      const previousId = props.agent.session.id;
+      const keepPrevious =
+        !closing && dispatchCommand !== "delete-session" && props.agent.session.messages.length > 0;
       try {
         const actions: UiActions = {
           choose: (title, detail, options, shortcuts) => {
@@ -1100,7 +1109,16 @@ export function App(props: AppProps) {
             setEntries(transcript());
             setExpandedGroups(new Set<string>());
             setSearch(undefined);
-            void refreshSessionTabs().catch((error) => append("error", errorMessage(error)));
+            const current = currentTab();
+            if (current.id !== previousId) {
+              const tabs = previous.filter((tab) => tab.id !== previousId || keepPrevious);
+              setSessionTabs(
+                tabs.some((tab) => tab.id === current.id) || (!tabs.length && !entries().length)
+                  ? tabs
+                  : [current, ...tabs].slice(0, 4),
+              );
+              setExpandedThoughts(new Set<string>());
+            }
             setRevision((n) => n + 1);
           },
           secret: async (title, detail) => {
@@ -1458,13 +1476,7 @@ export function App(props: AppProps) {
     revision();
     const session = props.agent.session;
     const step = session.replies?.at(-1);
-    if (
-      !step ||
-      session.messages[step.messageIndex]?.role !== "assistant" ||
-      session.messages.slice(step.messageIndex + 1).some((message) => message.role === "user")
-    )
-      return;
-    return step;
+    return step && session.messages[step.messageIndex]?.role === "assistant" ? step : undefined;
   };
   const usageText = () =>
     formatUsage(
@@ -1474,27 +1486,38 @@ export function App(props: AppProps) {
       Boolean(props.agent.options.prices),
       latest(),
     );
-  const compactUsage = () => {
-    if (busy()) return `${settings().animations ? spinner[frame()] : "●"} Processing · Esc interrupt`;
-    const step = latest();
-    const parts = ["ctrl+p commands"];
-    if (step?.inputTokens !== undefined && step.outputTokens !== undefined) {
-      const total = step.inputTokens + step.outputTokens;
-      parts.unshift(
-        `${total.toLocaleString()} tokens${step.contextLimit ? ` · ${((total / step.contextLimit) * 100).toFixed(1)}% context` : ""}`,
-      );
-    } else if (usage().inputTokens || usage().outputTokens) {
-      parts.unshift(`${(usage().inputTokens + usage().outputTokens).toLocaleString()} session tokens`);
+  const sidebarWidth = () => Math.min(34, Math.max(29, Math.floor(dimensions().width * 0.28)));
+  const projectPath = () => {
+    const width = sidebarWidth() - 4;
+    const rows: string[] = [];
+    let line = "";
+    for (const part of props.agent.workspace.root.split(/(?<=[/\\])/)) {
+      if (line && Bun.stringWidth(line + part) > width) {
+        rows.push(line);
+        line = "";
+      }
+      line += part;
     }
-    if (usage().cacheReadTokens)
-      parts.splice(-1, 0, `cache read ${usage().cacheReadTokens!.toLocaleString()}`);
-    if (usage().cacheWriteTokens) parts.splice(-1, 0, `write ${usage().cacheWriteTokens!.toLocaleString()}`);
-    while (parts.length > 1 && Bun.stringWidth(parts.join(" · ")) > dimensions().width - 6) parts.pop();
+    rows.push(line);
+    return rows.length > 3 ? ["…", ...rows.slice(-2)].join("\n") : rows.join("\n");
+  };
+  const mainWidth = () => dimensions().width - 2 - (sidebarVisible() ? sidebarWidth() + 1 : 0);
+  const compactUsage = () => {
+    const parts = contextLines(latest());
+    if (!parts.length && (usage().inputTokens || usage().outputTokens))
+      parts.push(`${(usage().inputTokens + usage().outputTokens).toLocaleString()} session tokens`);
+    parts.push(
+      busy()
+        ? `${settings().animations ? spinner[frame()] : "●"} Processing · Esc interrupt`
+        : "ctrl+p commands",
+    );
+    while (parts.length > 1 && Bun.stringWidth(parts.join(" · ")) > mainWidth() - 2) parts.shift();
     return parts.join(" · ");
   };
   const footerPath = () => {
+    if (sidebarVisible()) return "";
     const path = `${basename(props.agent.workspace.root)}${props.branch ? ` · ${props.branch}` : ""}`;
-    return path.slice(0, Math.max(0, dimensions().width - Bun.stringWidth(compactUsage()) - 6));
+    return path.slice(0, Math.max(0, mainWidth() - Bun.stringWidth(compactUsage()) - 4));
   };
   const activeModel = () => {
     revision();
@@ -1513,16 +1536,7 @@ export function App(props: AppProps) {
       ? `${current.provider} · saved · /models`
       : "No model · /models";
   };
-  const hasModel = () =>
-    props.currentSelection
-      ? Boolean(props.currentSelection().model)
-      : !activeModel().startsWith("No model ·");
-  const composerWidth = () =>
-    entries().length === 0
-      ? Math.min(80, dimensions().width - 6)
-      : sidebarVisible()
-        ? dimensions().width - 33
-        : "100%";
+  const composerWidth = () => (entries().length === 0 ? Math.min(80, dimensions().width - 6) : "100%");
   const composerLeft = () =>
     entries().length === 0
       ? Math.max(1, Math.floor((dimensions().width - Math.min(80, dimensions().width - 6)) / 2))
@@ -1548,30 +1562,26 @@ export function App(props: AppProps) {
   const optionStart = () => windowStart(selected(), optionHeight(), visibleOptions().length);
   const homeComposerTop = () => Math.max(1, Math.floor(dimensions().height / 2) - 1);
   const runControlCommand = (command: string) => {
-    if (busy() || !composer) return;
-    composer.setText(command);
-    updateDraft();
-    void send();
+    if (busy() || dialog() || !composer) return;
+    void send(command);
   };
   const selectSessionTab = (id: string) => {
-    if (id === props.agent.session.id) return;
-    setClosedSessionIds((previous) => {
-      const next = new Set(previous);
-      next.delete(id);
-      return next;
-    });
-    runControlCommand(`/sessions ${id}`);
+    if (id !== props.agent.session.id) runControlCommand(`/sessions ${id}`);
   };
   const closeSessionTab = (id: string) => {
-    const currentId = props.agent.session.id;
-    setClosedSessionIds((previous) => new Set(previous).add(id));
-    if (id !== currentId) return;
-    const next = visibleSessionTabs().find((tab) => tab.id !== currentId);
-    runControlCommand(next ? `/sessions ${next.id}` : "/new");
+    if (busy() || dialog()) return;
+    const tabs = visibleSessionTabs();
+    if (id !== props.agent.session.id) {
+      setSessionTabs(tabs.filter((tab) => tab.id !== id));
+      return;
+    }
+    const index = tabs.findIndex((tab) => tab.id === id);
+    const next = tabs[index + 1] ?? tabs[index - 1];
+    void send(next ? `/sessions ${next.id}` : "/new", true);
   };
   return (
     <box width="100%" height="100%" backgroundColor={c.bg} flexDirection="column" paddingX={1}>
-      <Show when={entries().length > 0}>
+      <Show when={visibleSessionTabs().length > 0}>
         <box height={1} flexShrink={0} alignItems="center" flexDirection="row" gap={1} paddingX={1}>
           <For each={visibleSessionTabs()}>
             {(tab) => (
@@ -1605,7 +1615,7 @@ export function App(props: AppProps) {
           </text>
           <box flexGrow={1} />
           <text fg={status() === "Ready" ? c.muted : c.warm}>
-            {`${busy() ? "●" : "○"} ${status() === "Ready" ? "ready" : status()}`.slice(
+            {`${busy() ? "●" : "○"} ${status()}`.slice(
               0,
               Math.min(56, Math.max(12, dimensions().width - 35)),
             )}
@@ -1613,423 +1623,446 @@ export function App(props: AppProps) {
         </box>
       </Show>
       <box flexDirection="row" flexGrow={1} minHeight={0} gap={1}>
-        <scrollbox
-          ref={scroll}
-          flexGrow={1}
-          minWidth={0}
-          scrollX={false}
-          scrollY
-          stickyScroll
-          stickyStart="bottom"
-          scrollbarOptions={{ visible: false }}
-          horizontalScrollbarOptions={{ visible: false }}
-          verticalScrollbarOptions={{ visible: false }}
-        >
-          <For each={viewEntries()}>
-            {(entry) => {
-              const matched = () => search()?.ids.includes(entry.id) ?? false;
-              const currentMatch = () => search()?.ids[search()!.index] === entry.id;
-              const plainSystem = entry.role === "system" && !entry.text.includes("\n");
-              const folded = () =>
-                entry.role === "compaction" && !expandedCompactions().has(entry.id) && !search();
-              const compact = plainSystem || entry.role === "meta" || entry.role === "thought";
-              const message = entry.role === "agent" || entry.role === "you";
-              const highlight = () => matched() && entry.role !== "system";
-              return (
-                <box
-                  id={entry.id}
-                  flexDirection="column"
-                  marginTop={compact ? 0 : 1}
-                  marginBottom={compact || entry.role === "agent" ? 0 : 1}
-                  paddingX={plainSystem ? 0 : 2}
-                  paddingY={entry.role === "you" ? 1 : 0}
-                  backgroundColor={entry.role === "you" || highlight() ? c.panel : undefined}
-                  border={entry.role === "error" || entry.role === "you" || highlight() ? ["left"] : false}
-                  borderColor={
-                    entry.role === "error"
-                      ? c.error
-                      : currentMatch()
-                        ? c.warm
-                        : entry.role === "you" || highlight()
-                          ? c.accent
-                          : undefined
-                  }
-                  onMouseDown={() => {
-                    if (entry.role === "tool-group") toggleGroup(entry.id);
-                    else if (entry.role === "compaction") toggleCompaction(entry.id);
-                  }}
-                >
-                  <Show when={entry.role === "meta"}>
-                    <text fg={c.muted}>{entry.text}</text>
-                  </Show>
-                  <Show when={entry.role === "thought"}>
-                    <text fg={c.muted} onMouseDown={() => toggleThought(entry.id)}>
-                      {expandedThoughts().has(entry.id) ? "▾ 1 thought" : entry.text}
-                    </text>
-                    <Show when={expandedThoughts().has(entry.id)}>
-                      <text fg={c.muted} wrapMode="word">
-                        {entry.detail}
-                      </text>
+        <box flexDirection="column" flexGrow={1} minWidth={0} minHeight={0}>
+          <scrollbox
+            ref={scroll}
+            flexGrow={1}
+            minWidth={0}
+            scrollX={false}
+            scrollY
+            stickyScroll
+            stickyStart="bottom"
+            scrollbarOptions={{ visible: false }}
+            horizontalScrollbarOptions={{ visible: false }}
+            verticalScrollbarOptions={{ visible: false }}
+          >
+            <For each={viewEntries()}>
+              {(entry) => {
+                const matched = () => search()?.ids.includes(entry.id) ?? false;
+                const currentMatch = () => search()?.ids[search()!.index] === entry.id;
+                const plainSystem = entry.role === "system" && !entry.text.includes("\n");
+                const folded = () =>
+                  entry.role === "compaction" && !expandedCompactions().has(entry.id) && !search();
+                const compact = plainSystem || entry.role === "meta" || entry.role === "thought";
+                const message = entry.role === "agent" || entry.role === "you";
+                const highlight = () => matched() && entry.role !== "system";
+                return (
+                  <box
+                    id={entry.id}
+                    flexDirection="column"
+                    marginTop={compact ? 0 : 1}
+                    marginBottom={compact || entry.role === "agent" ? 0 : 1}
+                    paddingX={plainSystem ? 0 : 2}
+                    paddingY={entry.role === "you" ? 1 : 0}
+                    backgroundColor={entry.role === "you" || highlight() ? c.panel : undefined}
+                    border={entry.role === "error" || entry.role === "you" || highlight() ? ["left"] : false}
+                    borderColor={
+                      entry.role === "error"
+                        ? c.error
+                        : currentMatch()
+                          ? c.warm
+                          : entry.role === "you" || highlight()
+                            ? c.accent
+                            : undefined
+                    }
+                    onMouseDown={(event) => {
+                      // Keep keyboard input in the composer when interacting with the scrollbox.
+                      event.preventDefault();
+                      if (entry.role === "tool-group") toggleGroup(entry.id);
+                      else if (entry.role === "compaction") toggleCompaction(entry.id);
+                    }}
+                  >
+                    <Show when={entry.role === "meta"}>
+                      <text fg={c.muted}>{entry.text}</text>
                     </Show>
-                  </Show>
-                  <Show when={plainSystem}>
-                    <text fg={c.muted} height={1}>
-                      {entry.text.replace(/\s+/g, " ").slice(0, Math.max(1, dimensions().width - 6))}
-                    </text>
-                  </Show>
-                  <Show when={message}>
-                    <markdown content={entry.text} syntaxStyle={syntax()} />
-                  </Show>
-                  <Show when={!compact && !message}>
-                    <text fg={entry.role === "error" ? c.error : entry.role === "system" ? c.muted : c.warm}>
-                      <b>{entry.role === "tool-group" ? "TOOLS" : entry.role.toUpperCase()}</b>
-                    </text>
-                    <Show
-                      when={!folded()}
-                      fallback={
-                        <text
-                          fg={c.muted}
-                          wrapMode="word"
-                        >{`▸ ${entry.text.split("\n").length} lines folded · click to expand.`}</text>
-                      }
-                    >
-                      <Show
-                        when={entry.role === "diff"}
-                        fallback={
-                          <text
-                            fg={entry.role === "error" ? c.error : c.muted}
-                            wrapMode="word"
-                            onMouseDown={
-                              entry.role === "error" && /No API key for /.test(entry.text)
-                                ? beginConnect
-                                : undefined
-                            }
-                          >
-                            {entry.role === "tool-group" ? `▸ ${entry.text}` : entry.text}
-                          </text>
-                        }
-                      >
-                        <diff
-                          diff={entry.text}
-                          view="unified"
-                          syntaxStyle={syntax()}
-                          showLineNumbers
-                          addedBg="#173429"
-                          removedBg="#3b2429"
-                          addedSignColor={c.accent}
-                          removedSignColor={c.error}
-                          wrapMode={settings().diffWrap ? "word" : "none"}
-                        />
+                    <Show when={entry.role === "thought"}>
+                      <text fg={c.muted} onMouseDown={() => toggleThought(entry.id)}>
+                        {expandedThoughts().has(entry.id) ? entry.text.replace("+", "−") : entry.text}
+                      </text>
+                      <Show when={expandedThoughts().has(entry.id)}>
+                        <text fg={c.muted} wrapMode="word">
+                          {entry.detail}
+                        </text>
                       </Show>
                     </Show>
-                  </Show>
-                </box>
-              );
-            }}
-          </For>
-        </scrollbox>
-        <Show when={sidebarVisible()}>
-          <scrollbox
-            width={29}
-            flexShrink={0}
-            backgroundColor={c.panel}
-            padding={1}
-            scrollbarOptions={{ visible: false }}
-            contentOptions={{ gap: 1 }}
-          >
-            <text fg={c.text}>
-              <b>{visibleSessionTabs().find((tab) => tab.id === props.agent.session.id)?.title}</b>
-            </text>
-            <Show
-              when={
-                latest() ||
-                usage().inputTokens ||
-                usage().outputTokens ||
-                (hasModel() && props.agent.session.messages.length)
-              }
-            >
-              <text fg={c.accent}>
-                <b>CONTEXT</b>
+                    <Show when={plainSystem}>
+                      <text fg={c.muted} height={1}>
+                        {entry.text.replace(/\s+/g, " ").slice(0, Math.max(1, dimensions().width - 6))}
+                      </text>
+                    </Show>
+                    <Show when={message}>
+                      <markdown content={entry.text} syntaxStyle={syntax()} />
+                    </Show>
+                    <Show when={!compact && !message}>
+                      <text
+                        fg={entry.role === "error" ? c.error : entry.role === "system" ? c.muted : c.warm}
+                      >
+                        <b>{entry.role === "tool-group" ? "TOOLS" : entry.role.toUpperCase()}</b>
+                      </text>
+                      <Show
+                        when={!folded()}
+                        fallback={
+                          <text
+                            fg={c.muted}
+                            wrapMode="word"
+                          >{`▸ ${entry.text.split("\n").length} lines folded · click to expand.`}</text>
+                        }
+                      >
+                        <Show
+                          when={entry.role === "diff"}
+                          fallback={
+                            <text
+                              fg={entry.role === "error" ? c.error : c.muted}
+                              wrapMode="word"
+                              onMouseDown={
+                                entry.role === "error" && /No API key for /.test(entry.text)
+                                  ? beginConnect
+                                  : undefined
+                              }
+                            >
+                              {entry.role === "tool-group" ? `▸ ${entry.text}` : entry.text}
+                            </text>
+                          }
+                        >
+                          <diff
+                            diff={entry.text}
+                            view="unified"
+                            syntaxStyle={syntax()}
+                            showLineNumbers
+                            addedBg="#173429"
+                            removedBg="#3b2429"
+                            addedSignColor={c.accent}
+                            removedSignColor={c.error}
+                            wrapMode={settings().diffWrap ? "word" : "none"}
+                          />
+                        </Show>
+                      </Show>
+                    </Show>
+                  </box>
+                );
+              }}
+            </For>
+            <Show when={thinking()}>
+              <text fg={c.warm} marginTop={1} paddingLeft={2}>
+                Thinking…
               </text>
-              <text fg={c.muted}>{usageText()}</text>
             </Show>
-            <Show when={mcp().length}>
-              <text fg={c.accent} onMouseDown={() => setMcpExpanded(!mcpExpanded())}>
-                {mcpExpanded() ? "▾" : "▸"} MCP ·{" "}
-                {mcp().filter((server) => server.status === "connected").length}/{mcp().length} connected
-              </text>
-              <Show when={mcpExpanded()}>
-                <For each={mcp()}>
-                  {(server) => (
+          </scrollbox>
+          <Show when={entries().length === 0}>
+            <box
+              position="absolute"
+              top={Math.max(1, homeComposerTop() - 5)}
+              left={0}
+              width="100%"
+              alignItems="center"
+              flexDirection="column"
+              gap={1}
+            >
+              <Show
+                when={dimensions().width >= 65}
+                fallback={
+                  <text>
+                    <span style={{ fg: c.accent, bold: true }}>OPEN</span>
+                    <span style={{ fg: c.warm, bold: true }}>AGENT</span>
+                  </text>
+                }
+              >
+                <box flexDirection="row" gap={2}>
+                  <ascii_font text="OPEN" font="tiny" color={c.accent} />
+                  <ascii_font text="AGENT" font="tiny" color={c.warm} />
+                </box>
+              </Show>
+            </box>
+          </Show>
+          <Show when={dialog()}>
+            {(d) => (
+              <box
+                position="absolute"
+                top={1}
+                left={searchable() ? Math.max(1, Math.floor((dimensions().width - 76) / 2)) : 1}
+                width={searchable() ? Math.min(76, dimensions().width - 2) : dimensions().width - 2}
+                maxHeight={dimensions().height - 3}
+                zIndex={1000}
+                border={dimensions().height >= 12}
+                borderColor={c.warm}
+                backgroundColor={c.panel}
+                paddingX={1}
+                paddingY={dimensions().height >= 12 ? 1 : 0}
+                flexDirection="column"
+                flexShrink={0}
+              >
+                <text fg={c.warm} height={1}>
+                  <b>{d().title}</b>
+                </text>
+                <text fg={c.text} height={Math.min(detailPageSize(), detailLines().length)} wrapMode="none">
+                  {detailLines()
+                    .slice(detailOffset(), detailOffset() + detailPageSize())
+                    .join("\n")}
+                </text>
+                <Show when={d().secret}>
+                  <text fg={c.accent} height={1}>
+                    {secretLength()
+                      ? "•".repeat(Math.min(32, secretLength()))
+                      : "Type or paste your key (hidden)"}
+                  </text>
+                  <text fg={c.muted} height={1}>
+                    Enter save · Backspace edit · Esc cancel
+                  </text>
+                </Show>
+                <Show when={detailLines().length > detailPageSize()}>
+                  <text
+                    fg={c.warm}
+                    height={1}
+                  >{`PgUp/PgDn · ${detailOffset() + 1}–${Math.min(detailLines().length, detailOffset() + detailPageSize())}/${detailLines().length}${previewComplete() ? "" : " · Read full action before allowing"}`}</text>
+                </Show>
+                <Show when={searchable()}>
+                  <input
+                    focused
+                    placeholder="Filter…"
+                    value={query()}
+                    onInput={(value) => {
+                      setQuery(value);
+                      setSelected(0);
+                    }}
+                  />
+                  <text fg={c.muted} height={1}>
+                    {visibleOptions().length
+                      ? `${selected() + 1}/${visibleOptions().length} · ↑↓ move · Enter select · Esc close`
+                      : "No matches"}
+                  </text>
+                </Show>
+                <For each={visibleOptions().slice(optionStart(), optionStart() + optionHeight())}>
+                  {(option) => (
                     <text
-                      fg={
-                        server.status === "connected"
-                          ? c.accent
-                          : server.status === "failed"
-                            ? c.error
-                            : c.muted
-                      }
+                      height={1}
+                      fg={option.value === visibleOptions()[selected()]?.value ? c.accent : c.muted}
+                      onMouseDown={() => finish(option.value)}
                     >
-                      {server.name} · {server.status}
+                      {`${option.value === visibleOptions()[selected()]?.value ? "›" : " "} ${!searchable() ? `${visibleOptions().indexOf(option) + 1} ` : ""}${option.name}${d().title === "Command palette" ? ` · ${option.description}` : ""}`.slice(
+                        0,
+                        Math.min(searchable() ? 70 : Infinity, dimensions().width - 7),
+                      )}
                     </text>
                   )}
                 </For>
-              </Show>
-            </Show>
-            <Show when={todos().length}>
-              <text fg={c.accent}>
-                <b>PLAN</b>
-              </text>
-              <For each={todos()}>
-                {(item) => (
+              </box>
+            )}
+          </Show>
+          <Show when={slashOpen()}>
+            <box
+              position="absolute"
+              top={Math.max(
+                0,
+                (entries().length === 0 ? homeComposerTop() : dimensions().height - 9) -
+                  commandMenuRows().length -
+                  3,
+              )}
+              left={entries().length === 0 ? composerLeft() : 1}
+              width={entries().length === 0 ? composerWidth() : mainWidth()}
+              backgroundColor={c.panel}
+              border
+              borderColor={c.line}
+              flexDirection="column"
+              zIndex={900}
+            >
+              <text
+                fg={c.muted}
+                height={1}
+              >{`Commands · ${suggestionIndex() + 1}/${suggestions().length} · ↑↓ move · Enter run · Esc close`}</text>
+              <For each={commandMenuRows()}>
+                {(row) => (
                   <text
-                    fg={item.status === "done" ? c.accent : c.text}
-                  >{`${item.status === "done" ? "✓" : item.status === "in_progress" ? "●" : "○"} ${item.text}`}</text>
+                    height={1}
+                    fg={row.index === suggestionIndex() ? c.text : c.muted}
+                    onMouseDown={() => {
+                      composer.setText(row.value);
+                      updateDraft();
+                      void send();
+                    }}
+                  >
+                    {`${row.index === suggestionIndex() ? "›" : " "} ${row.value.padEnd(14)} ${row.command.category} · ${row.command.description}`.slice(
+                      0,
+                      dimensions().width - 6,
+                    )}
+                  </text>
                 )}
               </For>
-            </Show>
-            <Show when={files().length}>
-              <text fg={c.accent}>
-                <b>CHANGED FILES</b>
-              </text>
-              <For each={files().slice(-12)}>{(file) => <text fg={c.warm}>{file}</text>}</For>
-            </Show>
-          </scrollbox>
-        </Show>
-      </box>
-      <Show when={entries().length === 0}>
-        <box
-          position="absolute"
-          top={Math.max(1, homeComposerTop() - 5)}
-          left={0}
-          width="100%"
-          alignItems="center"
-          flexDirection="column"
-          gap={1}
-        >
-          <Show
-            when={dimensions().width >= 65}
-            fallback={
-              <text>
-                <span style={{ fg: c.accent, bold: true }}>OPEN</span>
-                <span style={{ fg: c.warm, bold: true }}>AGENT</span>
-              </text>
-            }
-          >
-            <box flexDirection="row" gap={2}>
-              <ascii_font text="OPEN" font="tiny" color={c.accent} />
-              <ascii_font text="AGENT" font="tiny" color={c.warm} />
             </box>
           </Show>
-        </box>
-      </Show>
-      <Show when={dialog()}>
-        {(d) => (
+          <Show when={!dialog() && !slashOpen() && suggestions().length > 0}>
+            <text fg={c.muted} height={1}>
+              {`${suggestions().slice(0, 4).join("  ·  ")}  [Tab]`.slice(0, dimensions().width - 4)}
+            </text>
+          </Show>
+          <Show when={queuedPrompts().length > 0}>
+            <text
+              fg={c.warm}
+              height={1}
+            >{`Queued prompts: ${queuedPrompts().length} · FIFO · Ctrl+Alt+Q clears`}</text>
+          </Show>
           <box
-            position="absolute"
-            top={1}
-            left={searchable() ? Math.max(1, Math.floor((dimensions().width - 76) / 2)) : 1}
-            width={searchable() ? Math.min(76, dimensions().width - 2) : dimensions().width - 2}
-            maxHeight={dimensions().height - 3}
-            zIndex={1000}
-            border={dimensions().height >= 12}
-            borderColor={c.warm}
+            position={entries().length === 0 ? "absolute" : "relative"}
+            top={entries().length === 0 ? homeComposerTop() : undefined}
+            left={entries().length === 0 ? composerLeft() : undefined}
+            width={composerWidth()}
+            border={["left"]}
             backgroundColor={c.panel}
-            paddingX={1}
-            paddingY={dimensions().height >= 12 ? 1 : 0}
-            flexDirection="column"
+            borderColor={busy() ? c.line : c.accent}
             flexShrink={0}
+            marginTop={1}
+            height={entries().length === 0 ? 6 : Math.min(8, Math.max(6, draft().split("\n").length + 5))}
+            paddingX={2}
+            paddingTop={1}
+            paddingBottom={1}
+            marginBottom={1}
+            flexDirection="column"
           >
-            <text fg={c.warm} height={1}>
-              <b>{d().title}</b>
+            <textarea
+              ref={composer}
+              focused={!dialog() || dialog()?.title === "Your input"}
+              backgroundColor={c.panel}
+              textColor={c.text}
+              cursorColor={c.accent}
+              placeholder="Ask anything…  / commands  @ files"
+              flexGrow={1}
+              onContentChange={updateDraft}
+              onSubmit={() => {
+                void send();
+              }}
+              keyBindings={[
+                { name: "return", action: "submit" },
+                { name: "return", meta: true, action: "newline" },
+                { name: "return", shift: true, action: "newline" },
+              ]}
+            />
+            <text fg={c.muted} height={1}>
+              <span style={{ fg: c.accent }}>{mode()}</span>
+              {` · ${activeModel()}`}
             </text>
-            <text fg={c.text} height={Math.min(detailPageSize(), detailLines().length)} wrapMode="none">
-              {detailLines()
-                .slice(detailOffset(), detailOffset() + detailPageSize())
-                .join("\n")}
-            </text>
-            <Show when={d().secret}>
-              <text fg={c.accent} height={1}>
-                {secretLength()
-                  ? "•".repeat(Math.min(32, secretLength()))
-                  : "Type or paste your key (hidden)"}
-              </text>
-              <text fg={c.muted} height={1}>
-                Enter save · Backspace edit · Esc cancel
-              </text>
-            </Show>
-            <Show when={detailLines().length > detailPageSize()}>
-              <text
-                fg={c.warm}
-                height={1}
-              >{`PgUp/PgDn · ${detailOffset() + 1}–${Math.min(detailLines().length, detailOffset() + detailPageSize())}/${detailLines().length}${previewComplete() ? "" : " · Read full action before allowing"}`}</text>
-            </Show>
-            <Show when={searchable()}>
-              <input
-                focused
-                placeholder="Filter…"
-                value={query()}
-                onInput={(value) => {
-                  setQuery(value);
-                  setSelected(0);
-                }}
-              />
-              <text fg={c.muted} height={1}>
-                {visibleOptions().length
-                  ? `${selected() + 1}/${visibleOptions().length} · ↑↓ move · Enter select · Esc close`
-                  : "No matches"}
-              </text>
-            </Show>
-            <For each={visibleOptions().slice(optionStart(), optionStart() + optionHeight())}>
-              {(option) => (
-                <text
-                  height={1}
-                  fg={option.value === visibleOptions()[selected()]?.value ? c.accent : c.muted}
-                  onMouseDown={() => finish(option.value)}
-                >
-                  {`${option.value === visibleOptions()[selected()]?.value ? "›" : " "} ${!searchable() ? `${visibleOptions().indexOf(option) + 1} ` : ""}${option.name}${d().title === "Command palette" ? ` · ${option.description}` : ""}`.slice(
-                    0,
-                    Math.min(searchable() ? 70 : Infinity, dimensions().width - 7),
-                  )}
-                </text>
-              )}
-            </For>
           </box>
-        )}
-      </Show>
-      <Show when={slashOpen()}>
-        <box
-          position="absolute"
-          top={Math.max(
-            0,
-            (entries().length === 0 ? homeComposerTop() : dimensions().height - 9) -
-              commandMenuRows().length -
-              3,
-          )}
-          left={entries().length === 0 ? composerLeft() : 1}
-          width={
-            entries().length === 0
-              ? composerWidth()
-              : sidebarVisible()
-                ? dimensions().width - 33
-                : dimensions().width - 2
-          }
-          backgroundColor={c.panel}
-          border
-          borderColor={c.line}
-          flexDirection="column"
-          zIndex={900}
-        >
-          <text
-            fg={c.muted}
-            height={1}
-          >{`Commands · ${suggestionIndex() + 1}/${suggestions().length} · ↑↓ move · Enter run · Esc close`}</text>
-          <For each={commandMenuRows()}>
-            {(row) => (
-              <text
-                height={1}
-                fg={row.index === suggestionIndex() ? c.text : c.muted}
-                onMouseDown={() => {
-                  composer.setText(row.value);
-                  updateDraft();
-                  void send();
-                }}
-              >
-                {`${row.index === suggestionIndex() ? "›" : " "} ${row.value.padEnd(14)} ${row.command.category} · ${row.command.description}`.slice(
+          <Show when={entries().length === 0 && dimensions().height >= 20}>
+            <box
+              position="absolute"
+              top={homeComposerTop() + 7}
+              left={composerLeft()}
+              width={composerWidth()}
+              flexDirection="row"
+              alignItems="center"
+            >
+              <text fg={c.muted}>
+                {`${basename(props.agent.workspace.root)}${props.branch ? ` · ${props.branch}` : ""}`.slice(
                   0,
-                  dimensions().width - 6,
+                  Math.max(1, Number(composerWidth()) - Bun.stringWidth("Tab files · ctrl+p commands") - 2),
                 )}
               </text>
-            )}
-          </For>
-        </box>
-      </Show>
-      <Show when={!dialog() && !slashOpen() && suggestions().length > 0}>
-        <text fg={c.muted} height={1}>
-          {`${suggestions().slice(0, 4).join("  ·  ")}  [Tab]`.slice(0, dimensions().width - 4)}
-        </text>
-      </Show>
-      <Show when={queuedPrompts().length > 0}>
-        <text
-          fg={c.warm}
-          height={1}
-        >{`Queued prompts: ${queuedPrompts().length} · FIFO · Ctrl+Alt+Q clears`}</text>
-      </Show>
-      <box
-        position={entries().length === 0 ? "absolute" : "relative"}
-        top={entries().length === 0 ? homeComposerTop() : undefined}
-        left={entries().length === 0 ? composerLeft() : undefined}
-        width={composerWidth()}
-        border={["left"]}
-        backgroundColor={c.panel}
-        borderColor={busy() ? c.line : c.accent}
-        flexShrink={0}
-        marginTop={1}
-        height={entries().length === 0 ? 6 : Math.min(8, Math.max(6, draft().split("\n").length + 5))}
-        paddingX={2}
-        paddingTop={1}
-        paddingBottom={1}
-        marginBottom={1}
-        flexDirection="column"
-      >
-        <textarea
-          ref={composer}
-          focused={!dialog() || dialog()?.title === "Your input"}
-          backgroundColor={c.panel}
-          textColor={c.text}
-          cursorColor={c.accent}
-          placeholder="Ask anything…  / commands  @ files"
-          flexGrow={1}
-          onContentChange={updateDraft}
-          onSubmit={() => {
-            void send();
-          }}
-          keyBindings={[
-            { name: "return", action: "submit" },
-            { name: "return", meta: true, action: "newline" },
-            { name: "return", shift: true, action: "newline" },
-          ]}
-        />
-        <text fg={c.muted} height={1}>
-          <span style={{ fg: c.accent }}>{mode()}</span>
-          {` · ${activeModel()}`}
-        </text>
-      </box>
-      <Show when={entries().length === 0 && dimensions().height >= 20}>
-        <box
-          position="absolute"
-          top={homeComposerTop() + 7}
-          left={composerLeft()}
-          width={composerWidth()}
-          flexDirection="row"
-          alignItems="center"
-        >
-          <text fg={c.muted}>
-            {`${basename(props.agent.workspace.root)}${props.branch ? ` · ${props.branch}` : ""}`.slice(
-              0,
-              Math.max(1, Number(composerWidth()) - Bun.stringWidth("Tab files · ctrl+p commands") - 2),
-            )}
-          </text>
-          <box flexGrow={1} />
-          <text fg={c.muted}>Tab files · ctrl+p commands</text>
-        </box>
-      </Show>
-      <box height={1} flexShrink={0} flexDirection="row" paddingX={1}>
-        <Show
-          when={entries().length === 0}
-          fallback={
-            <>
-              <text fg={c.muted}>{footerPath()}</text>
               <box flexGrow={1} />
-              <text fg={busy() ? c.accent : c.muted}>{compactUsage()}</text>
-            </>
-          }
-        >
-          <Show when={(props.mcpServerCount ?? 0) > 0}>
-            <text fg={c.muted}>MCP {props.mcpServerCount} servers</text>
+              <text fg={c.muted}>Tab files · ctrl+p commands</text>
+            </box>
           </Show>
-          <box flexGrow={1} />
-          <text fg={c.muted}>OpenAgent v{props.version ?? "0.1.0"}</text>
+          <box height={1} flexShrink={0} flexDirection="row" paddingX={1}>
+            <Show
+              when={entries().length === 0}
+              fallback={
+                <>
+                  <text fg={c.muted}>{footerPath()}</text>
+                  <box flexGrow={1} />
+                  <text fg={busy() ? c.accent : c.muted}>{compactUsage()}</text>
+                </>
+              }
+            >
+              <Show when={(props.mcpServerCount ?? 0) > 0}>
+                <text fg={c.muted}>MCP {props.mcpServerCount} servers</text>
+              </Show>
+              <box flexGrow={1} />
+              <text fg={c.muted}>OpenAgent v{props.version ?? "0.1.0"}</text>
+            </Show>
+          </box>
+        </box>
+        <Show when={sidebarVisible()}>
+          <box
+            width={sidebarWidth()}
+            flexShrink={0}
+            backgroundColor={c.panel}
+            paddingX={2}
+            paddingY={1}
+            flexDirection="column"
+          >
+            <scrollbox
+              flexGrow={1}
+              minHeight={0}
+              scrollbarOptions={{ visible: false }}
+              contentOptions={{ gap: 1 }}
+            >
+              <text fg={c.text}>
+                <b>{visibleSessionTabs().find((tab) => tab.id === props.agent.session.id)?.title}</b>
+              </text>
+              <Show when={latest() || usage().inputTokens || usage().outputTokens}>
+                <box flexDirection="column">
+                  <text fg={c.accent}>
+                    <b>CONTEXT</b>
+                  </text>
+                  <text fg={c.muted}>{usageText()}</text>
+                </box>
+              </Show>
+              <Show when={mcp().length}>
+                <text
+                  fg={c.accent}
+                  onMouseDown={(event) => {
+                    event.preventDefault();
+                    setMcpExpanded(!mcpExpanded());
+                  }}
+                >
+                  {mcpExpanded() ? "▾" : "▸"} MCP ·{" "}
+                  {mcp().filter((server) => server.status === "connected").length}/{mcp().length} connected
+                </text>
+                <Show when={mcpExpanded()}>
+                  <For each={mcp()}>
+                    {(server) => (
+                      <text
+                        fg={
+                          server.status === "connected"
+                            ? c.accent
+                            : server.status === "failed"
+                              ? c.error
+                              : c.muted
+                        }
+                      >
+                        {server.name} · {server.status}
+                      </text>
+                    )}
+                  </For>
+                </Show>
+              </Show>
+              <Show when={todos().length}>
+                <text fg={c.accent}>
+                  <b>PLAN</b>
+                </text>
+                <For each={todos()}>
+                  {(item) => (
+                    <text
+                      fg={item.status === "done" ? c.accent : c.text}
+                    >{`${item.status === "done" ? "✓" : item.status === "in_progress" ? "●" : "○"} ${item.text}`}</text>
+                  )}
+                </For>
+              </Show>
+              <Show when={files().length}>
+                <text fg={c.accent}>
+                  <b>CHANGED FILES</b>
+                </text>
+                <For each={files().slice(-12)}>{(file) => <text fg={c.warm}>{file}</text>}</For>
+              </Show>
+            </scrollbox>
+            <box flexShrink={0} flexDirection="column" paddingTop={1}>
+              <text fg={c.muted} wrapMode="char">
+                {projectPath()}
+              </text>
+              <Show when={props.branch}>
+                <text fg={c.text} wrapMode="char">
+                  ⎇ {props.branch}
+                </text>
+              </Show>
+            </box>
+          </box>
         </Show>
       </box>
       <Show when={notice()}>

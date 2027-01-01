@@ -304,6 +304,7 @@ async function main() {
     sandbox: args.values.sandbox === "host" ? "host" : "restricted",
     store,
     session,
+    generateTitle: interactive,
     prepareRun: async (signal) => {
       if (!selection.baseURL && !["ollama", "lmstudio", "compatible"].includes(selection.provider))
         await ensureCatalogue();
@@ -589,12 +590,12 @@ async function main() {
         agent.options.policy.clearGrants();
         await runtime?.close();
         runtime = undefined;
-        await agent.save();
+        if (agent.session.messages.length) await agent.save();
         agent.session = newSession(root);
         agent.workspace.changes = agent.session.changes;
         agent.workspace.redoRecords = agent.session.redoRecords ??= [];
         ui.refresh();
-        return "Started a new session.";
+        return;
       }
       if (command === "sessions" || command === "resume") {
         const sessions = await store.list(root);

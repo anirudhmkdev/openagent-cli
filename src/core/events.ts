@@ -7,6 +7,7 @@ export type Action = {
 };
 export type AgentEvent =
   | { type: "text"; text: string }
+  | { type: "thought"; text: string; durationMs?: number }
   | { type: "tool-call"; id: string; tool: string; input: unknown }
   | { type: "tool-result"; id: string; tool: string; output: unknown; durationMs: number }
   | { type: "tool-error"; id: string; tool: string; error: string }

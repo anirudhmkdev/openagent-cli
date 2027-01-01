@@ -80,9 +80,11 @@ Enter sends a prompt. Alt+Enter or Shift+Enter adds a line. While a task runs, t
 
 Permission dialogs default to denial. Use Page Up/Down to read long previews before approving. Press 1 for once, 2 for the same action in this session, or 3 to deny. Arrows, Enter, and mouse selection also work.
 
-The conversation header shows session tabs, **+** for a new session, and a status indicator. User messages have a colored left edge. Assistant replies appear as plain text with the generating model, elapsed time, and output tokens per second when available. Those details travel with the reply when you resume or fork a session. Older replies without metadata omit it. Expand the thought indicator to see reported reasoning token counts.
+The conversation header shows open tabs, **+** for a new session, and the current status. Closing a tab keeps its saved history available through `/sessions`. Closing the last tab returns home. After the first successful interactive reply, OpenAgent requests a short title from the selected model using the first prompt. This extra request can incur provider charges. If title generation fails, OpenAgent uses a shortened prompt. Use `/rename` to set a title manually.
 
-At 95 columns or wider, the sidebar shows the session title, available context and usage figures, and any plan or changed files. Expand **MCP** to see configured servers and their connection states. Narrow terminals use the footer for compact usage. Toggle the sidebar in `/settings`.
+User messages have a colored left edge. While a reply is pending, **Thinking…** appears in the conversation and **Esc** interrupts processing. When the provider supplies reasoning text, expand the thought above the reply to read it. Timing appears when available. The reply footer shows the mode, generating model, elapsed time and output tokens per second when available. Local sessions retain these details across resume and fork. Portable exports omit reasoning text.
+
+At 95 columns or wider, the sidebar extends beside the composer. It shows the session title, context, usage, plan and changed files, with the project path and current branch at the bottom. Expand **MCP** to see configured servers and their connection states. Toggle the sidebar in `/settings`.
 
 Mention `@src/main.ts` or `@"path with spaces.ts"` to attach file contents. Repository files, project instructions, and fetched text remain subject to tool policy.
 
@@ -103,7 +105,7 @@ Mention `@src/main.ts` or `@"path with spaces.ts"` to attach file contents. Repo
 | `/usage`, `/status`, `/reload` | Inspect usage and integrations or close integrations and clear grants |
 | `/refresh`, `/help`, `/exit` | Refresh the catalogue, show help, or exit |
 
-The context display uses the latest model step's reported input plus output tokens and the model's context limit when available. Session totals include earlier steps, with cache reads, cache writes, and reasoning shown separately when reported. When step counts are unavailable, the detailed view labels its text-length estimate. Automatic compaction uses that estimate near 80% of the advertised limit. Dollar estimates use catalogue rates and can differ from provider billing.
+The sidebar and status bar use the latest step's reported input plus output tokens. Context usage divides that total by the model's context limit. Cache usage divides the step's cached input by its total input. Each percentage appears when its inputs are available. Session totals include earlier steps, with cache reads, cache writes, and reasoning shown separately when reported. When step counts are unavailable, the detailed view labels its text-length estimate. Automatic compaction uses that estimate near 80% of the advertised limit. Dollar estimates use catalogue rates and can differ from provider billing.
 
 ### Headless
 

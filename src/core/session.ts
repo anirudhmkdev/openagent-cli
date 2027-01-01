@@ -17,6 +17,8 @@ const replySchema = z.object({
   inputTokens: z.number().int().nonnegative().optional(),
   outputTokens: z.number().int().nonnegative().optional(),
   reasoningTokens: z.number().int().nonnegative().optional(),
+  cacheReadTokens: z.number().int().nonnegative().optional(),
+  thoughtDurationsMs: z.array(z.number().finite().nonnegative().nullable()).optional(),
   contextLimit: z.number().int().positive().optional(),
 });
 export type Reply = z.infer<typeof replySchema>;
@@ -132,14 +134,19 @@ export type Session = {
     options?: Record<string, unknown>;
   };
 };
+export function defaultTitle(createdAt: string) {
+  return `New session - ${createdAt}`;
+}
+
 export function newSession(root: string): Session {
+  const createdAt = new Date().toISOString();
   return {
     id: crypto.randomUUID(),
     root: realpathSync(resolve(root)),
     canonicalRoot: realpathSync(resolve(root)),
-    title: "New session",
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
+    title: defaultTitle(createdAt),
+    createdAt,
+    updatedAt: createdAt,
     messages: [],
     usage: {
       inputTokens: 0,
@@ -307,7 +314,11 @@ export class SessionStore {
       safe({
         format: "openagent-session",
         version: 1,
-        session: { ...session, messages: portableMessages(session.messages) },
+        session: {
+          ...session,
+          messages: portableMessages(session.messages),
+          replies: session.replies?.map(({ thoughtDurationsMs, ...reply }) => reply),
+        },
       }),
       null,
       2,

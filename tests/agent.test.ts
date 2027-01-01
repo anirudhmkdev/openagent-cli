@@ -68,7 +68,10 @@ test("agent completes read, edit, command, verify through real HTTP and tool exe
             index: 0,
             delta: tools
               ? { tool_calls: tools.map((t, index) => ({ ...t, index })) }
-              : { content: "Verified answer is 42." },
+              : {
+                  reasoning_content: "Compare the file with the expected value.",
+                  content: "Verified answer is 42.",
+                },
             finish_reason: null,
           },
         ],
@@ -76,7 +79,13 @@ test("agent completes read, edit, command, verify through real HTTP and tool exe
       const finish = {
         ...chunk,
         choices: [{ index: 0, delta: {}, finish_reason: tools ? "tool_calls" : "stop" }],
-        usage: { prompt_tokens: 100, completion_tokens: 10, total_tokens: 110 },
+        usage: {
+          prompt_tokens: 100,
+          completion_tokens: 10,
+          total_tokens: 110,
+          prompt_tokens_details: { cached_tokens: 40 },
+          completion_tokens_details: { reasoning_tokens: 3 },
+        },
       };
       return new Response(
         `data: ${JSON.stringify(chunk)}\n\ndata: ${JSON.stringify(finish)}\n\ndata: [DONE]\n\n`,
@@ -109,6 +118,15 @@ test("agent completes read, edit, command, verify through real HTTP and tool exe
     expect(reply?.inputTokens).toBe(100);
     expect(reply?.outputTokens).toBe(10);
     expect(reply?.durationMs).toBeGreaterThan(0);
+    expect(reply?.cacheReadTokens).toBe(40);
+    const thought = events.find((event) => event.type === "thought");
+    expect(thought?.text).toBe("Compare the file with the expected value.");
+    expect(thought?.durationMs).toBeGreaterThanOrEqual(0);
+    expect(reply?.thoughtDurationsMs).toEqual([thought.durationMs]);
+    expect(agent.session.messages[reply!.messageIndex]?.content).toContainEqual({
+      type: "reasoning",
+      text: thought.text,
+    });
     expect(agent.session.messages[reply!.messageIndex]?.role).toBe("assistant");
   } finally {
     server.stop(true);

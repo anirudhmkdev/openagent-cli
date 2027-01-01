@@ -6,6 +6,7 @@ import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { testRender } from "@opentui/solid";
 import { Agent } from "../src/core/agent";
 import { Policy } from "../src/core/policy";
+import { newSession } from "../src/core/session";
 import { App } from "../src/ui/app";
 
 test("terminal renders project, mode and multiline composer at wide and narrow widths", async () => {
@@ -117,39 +118,66 @@ test("home, chat, and sidebar fit 80x24, 120x30, and full-screen layouts", async
   }
 });
 
-test("session tabs expose resume, close, and new-session controls", async () => {
+test("session tabs close independently and closing the last tab returns home", async () => {
   const agent = new Agent({ root: process.cwd(), policy: new Policy(), emit: () => {}, persist: false });
-  agent.session.messages = [{ role: "user", content: "Current session" }];
-  const otherId = "00000000-0000-4000-8000-000000000001";
-  const commands: string[] = [];
+  const first = agent.session;
+  first.title = "Parser review";
+  first.messages = [{ role: "user", content: "Current session" }];
+  const saved = new Map([[first.id, first]]);
   const ui = await testRender(
     () => (
       <App
         agent={agent}
         modelLabel="openai/test-model"
         providerConnected
-        loadSessions={async () => [{ id: otherId, title: "Earlier", updatedAt: new Date().toISOString() }]}
-        onCommand={async (command, arg) => {
-          commands.push(`${command} ${arg}`.trim());
-          return "Session command handled.";
+        loadSessions={async () => [...saved.values()]}
+        onCommand={async (command, arg, actions) => {
+          if (command === "new") agent.session = newSession(process.cwd());
+          else if (command === "sessions") agent.session = saved.get(arg)!;
+          else return;
+          actions.refresh();
         }}
       />
     ),
-    { width: 120, height: 30 },
+    { width: 110, height: 32 },
   );
+  const header = () => ui.captureCharFrame().split("\n")[0]!;
+  const click = async (label: string) => {
+    expect(header()).toContain(label);
+    await ui.mockMouse.click(header().indexOf(label), 0);
+    await ui.flush();
+  };
   try {
-    const frame = await ui.waitForFrame((value) => value.includes("Earlier"), { maxPasses: 100 });
-    const header = frame.split("\n")[0]!;
-    const plus = header.indexOf("+");
-    expect(plus).toBeGreaterThanOrEqual(0);
-    await ui.mockMouse.click(plus, 0);
-    await ui.waitFor(() => commands.includes("new"), { maxPasses: 100 });
-
-    const newFrame = ui.captureCharFrame();
-    const close = newFrame.split("\n")[0]!.indexOf("×");
-    expect(close).toBeGreaterThanOrEqual(0);
-    await ui.mockMouse.click(close, 0);
-    await ui.waitFor(() => commands.includes(`sessions ${otherId}`), { maxPasses: 100 });
+    await ui.flush();
+    await click("+");
+    expect(header()).toContain("New session × Parser review × +");
+    const second = agent.session;
+    second.title = "Check tests";
+    agent.run = async (task) => {
+      second.messages = [{ role: "user", content: task }];
+      return "";
+    };
+    await ui.mockInput.typeText("Run tests");
+    await ui.mockInput.pressEnter();
+    await ui.flush();
+    saved.set(second.id, second);
+    await click("Parser review");
+    expect(agent.session.id).toBe(first.id);
+    await click("×");
+    expect(header()).toContain("Parser review × +");
+    expect(header()).not.toContain("Check tests");
+    await ui.mockInput.typeText(`/sessions ${second.id}`);
+    await ui.mockInput.pressEnter();
+    await ui.flush();
+    expect(header()).toContain("Check tests");
+    await click("×");
+    expect(agent.session.id).toBe(first.id);
+    expect(header()).not.toContain("Check tests");
+    await click("×");
+    expect(header()).not.toContain("New session");
+    expect(header()).not.toContain("×");
+    expect(ui.captureCharFrame()).toContain("Ask anything");
+    expect(saved.size).toBe(2);
   } finally {
     await ui.dispose();
   }
@@ -616,7 +644,7 @@ test("prompts submitted while busy run FIFO and can be cleared before execution"
     await ui.mockInput.pressKey("q", { ctrl: true, meta: true });
     await ui.waitForFrame((frame) => frame.includes("Queued prompts cleared"), { maxPasses: 100 });
     completions[1]!();
-    await ui.waitForFrame((frame) => frame.includes("ready"), { maxPasses: 100 });
+    await ui.waitForFrame((frame) => frame.includes("Ready"), { maxPasses: 100 });
     expect(calls).toEqual(["first prompt", "second prompt"]);
   } finally {
     for (const complete of completions) complete();
@@ -685,6 +713,7 @@ test("missing API key errors offer a clickable provider connection action", asyn
 test("assistant replies show compact metadata and keep thought details collapsed", async () => {
   const agent = new Agent({ root: process.cwd(), policy: new Policy(), emit: () => {}, persist: false });
   agent.run = async () => {
+    agent.options.emit({ type: "thought", text: "Check the inputs before calculating.", durationMs: 1250 });
     agent.options.emit({ type: "text", text: "A measured answer." });
     agent.options.emit({
       type: "reply",
@@ -709,14 +738,20 @@ test("assistant replies show compact metadata and keep thought details collapsed
     const frame = await ui.waitForFrame((value) => value.includes("tok/s"), { maxPasses: 100 });
     expect(frame).toContain("BUILD · openai/test-model");
     expect(frame).toContain("+ 1 thought");
-    expect(frame).not.toContain("Reasoning used");
+    expect(frame).toContain("+ 1 thought · 1.25s");
+    expect(frame.indexOf("+ 1 thought")).toBeLessThan(frame.indexOf("A measured answer."));
+    expect(frame.indexOf("A measured answer.")).toBeLessThan(frame.indexOf("BUILD · openai/test-model"));
+    expect(frame).not.toContain("Check the inputs");
     expect(frame).toContain("36.0 tok/s");
     const lines = frame.split("\n");
     const row = lines.findIndex((line) => line.includes("+ 1 thought"));
     await ui.mockMouse.click(lines[row]!.indexOf("+ 1 thought"), row);
-    await ui.waitForFrame((value) => value.includes("Reasoning used 14 tokens"), {
+    await ui.waitForFrame((value) => value.includes("Check the inputs before calculating."), {
       maxPasses: 100,
     });
+    await ui.mockInput.typeText("/usage");
+    await ui.mockInput.pressEnter();
+    await ui.waitForFrame((value) => value.includes("USAGE"), { maxPasses: 100 });
   } finally {
     await ui.dispose();
   }
@@ -747,7 +782,13 @@ test("resumed replies use their own model and last-step context across layout ch
     { role: "user", content: "First question" },
     { role: "assistant", content: "Legacy answer" },
     { role: "user", content: "Second question" },
-    { role: "assistant", content: "New answer" },
+    {
+      role: "assistant",
+      content: [
+        { type: "reasoning", text: "Compare the two cases." },
+        { type: "text", text: "New answer" },
+      ],
+    },
   ];
   agent.session.selection = { provider: "current", model: "next" };
   agent.session.replies = [
@@ -760,6 +801,8 @@ test("resumed replies use their own model and last-step context across layout ch
       outputTokens: 100,
       contextLimit: 4000,
       reasoningTokens: 8,
+      cacheReadTokens: 360,
+      thoughtDurationsMs: [500],
     },
   ];
   agent.session.usage = {
@@ -774,6 +817,7 @@ test("resumed replies use their own model and last-step context across layout ch
       <App
         agent={agent}
         modelLabel="current/next"
+        branch="main"
         providerConnected
         mcpStatus={() => [
           { name: "docs", status: "connected" },
@@ -788,18 +832,32 @@ test("resumed replies use their own model and last-step context across layout ch
     const narrow = ui.captureCharFrame();
     expect(narrow).toContain("PLAN · original/actual · 2.50s · 40.0 tok/s");
     expect(narrow).toContain("current/next");
-    expect(narrow).toContain("1,000 tokens · 25.0% context");
+    expect(narrow).toContain("1,000 tokens · 25.0% context · 40% cached");
+    expect(narrow).toContain("+ 1 thought · 0.50s");
+    expect(narrow.split("+ 1 thought")).toHaveLength(2);
+    expect(narrow.indexOf("+ 1 thought")).toBeLessThan(narrow.indexOf("New answer"));
     expect(narrow).not.toContain("CONTEXT");
     expect(narrow).not.toContain("AGENT");
     expect(narrow).not.toContain("OPENAGENT");
     expect(narrow.split("tok/s")).toHaveLength(2);
     expect(narrow.split("\n")[0]).toContain("Parser review × +");
-    expect(narrow.split("\n")[0]).toContain("ready");
-    ui.resize(125, 36);
+    expect(narrow.split("\n")[0]).toContain("Ready");
+    ui.resize(110, 32);
     await ui.flush();
     const wide = ui.captureCharFrame();
     expect(wide).toContain("CONTEXT");
-    expect(wide).toContain("5,000 input · 350 output");
+    expect(wide).toMatch(/│ +Second question/);
+    expect(wide).not.toMatch(/│ +New answer/);
+    expect(wide).toContain("5,000 input");
+    expect(wide).toContain("350 output");
+    const rendered = wide.trimEnd().split("\n");
+    const sidebar = rendered.map((line) => line.slice(80).trim());
+    expect(sidebar).toContain("1,000 tokens");
+    expect(sidebar).toContain("25.0% context");
+    expect(sidebar).toContain("40% cached");
+    expect(sidebar.slice(-5).join("")).toContain(process.cwd());
+    expect(sidebar.at(-2)).toContain("main");
+    expect(rendered.at(-1)).toContain("1,000 tokens · 25.0% context · 40% cached");
     expect(wide).toContain("Cache read 360");
     expect(wide).toContain("Cache write 20");
     expect(wide).toContain("MCP · 1/2 connected");
@@ -877,10 +935,11 @@ test("processing shows an interrupt hint and Escape cancels the active task", as
     const frame = await ui.waitForFrame((value) => value.includes("Processing · Esc interrupt"), {
       maxPasses: 100,
     });
+    expect(frame).toContain("Thinking…");
     expect(frame).toMatch(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] Processing/);
     await ui.mockInput.pressEscape();
     await Bun.sleep(50);
-    await ui.waitForFrame((value) => value.includes("ready") && !value.includes("Processing"), {
+    await ui.waitForFrame((value) => value.includes("Ready") && !value.includes("Processing"), {
       maxPasses: 100,
     });
   } finally {

@@ -20,9 +20,34 @@ const env = {
   OPENAGENT_CACHE_DIR: join(root, "cache"),
 };
 delete env.OPENAGENT_API_KEY;
-const server = createServer((req, res) => {
+const server = createServer(async (req, res) => {
   if (req.headers.authorization !== `Bearer ${secret}`) {
     res.writeHead(401).end();
+    return;
+  }
+  const body = await new Promise((resolve) => {
+    let data = "";
+    req.on("data", (chunk) => (data += chunk));
+    req.on("end", () => resolve(JSON.parse(data)));
+  });
+  if (!body.stream) {
+    res.setHeader("Content-Type", "application/json");
+    res.end(
+      JSON.stringify({
+        id: "title",
+        object: "chat.completion",
+        created: 1,
+        model: "verified-model",
+        choices: [
+          {
+            index: 0,
+            message: { role: "assistant", content: "Credential restart check" },
+            finish_reason: "stop",
+          },
+        ],
+        usage: { prompt_tokens: 45, completion_tokens: 8, total_tokens: 53 },
+      }),
+    );
     return;
   }
   const chunk = { id: randomUUID(), object: "chat.completion.chunk", created: 1, model: "verified-model" };
@@ -175,7 +200,7 @@ async function inspect() {
     stage === "request" &&
     view.includes("Restart verified.") &&
     view.includes("verified-model") &&
-    view.includes("ready")
+    view.includes("Ready")
   ) {
     if (raw.includes(secret)) throw new Error("Key leaked after restart.");
     stage = "manage";

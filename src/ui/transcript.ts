@@ -26,34 +26,39 @@ function toolOutput(part: any): { value: any; text: string } {
     text: typeof value === "string" ? value : JSON.stringify(value ?? output, null, 2),
   };
 }
-export function replyEntries(reply: Reply): Entry[] {
-  const seconds = reply.durationMs / 1000;
-  const duration = seconds < 0.01 ? `${reply.durationMs.toFixed(1)}ms` : `${seconds.toFixed(2)}s`;
-  const rate =
-    seconds > 0 && reply.outputTokens !== undefined
-      ? ` · ${(reply.outputTokens / seconds).toFixed(1)} tok/s`
-      : "";
-  const entries: Entry[] = [
-    {
-      id: `meta-${reply.messageIndex}`,
-      role: "meta",
-      text: `${reply.mode.toUpperCase()} · ${reply.model} · ${duration}${rate}`,
-    },
-  ];
-  if (reply.reasoningTokens)
-    entries.push({
-      id: `thought-${reply.messageIndex}`,
-      role: "thought",
-      text: "+ 1 thought",
-      detail: `Reasoning used ${reply.reasoningTokens.toLocaleString()} tokens.`,
-    });
-  return entries;
+function duration(ms: number) {
+  return ms < 10 ? `${ms.toFixed(1)}ms` : `${(ms / 1000).toFixed(2)}s`;
 }
+
+export function thoughtEntry(id: string, detail: string, durationMs?: number | null): Entry {
+  return {
+    id,
+    role: "thought",
+    text: `+ 1 thought${durationMs == null ? "" : ` · ${duration(durationMs)}`}`,
+    detail,
+  };
+}
+
+export function replyMetadata(reply: Reply): Entry {
+  const rate =
+    reply.durationMs > 0 && reply.outputTokens !== undefined
+      ? ` · ${((reply.outputTokens * 1000) / reply.durationMs).toFixed(1)} tok/s`
+      : "";
+  return {
+    id: `meta-${reply.messageIndex}`,
+    role: "meta",
+    text: `${reply.mode.toUpperCase()} · ${reply.model} · ${duration(reply.durationMs)}${rate}`,
+  };
+}
+
 export function buildEntries(messages: ModelMessage[], replies: Reply[] = []): Entry[] {
   const entries: Entry[] = [];
   const metadata = new Map(replies.map((reply) => [reply.messageIndex, reply]));
   for (const [index, message] of messages.entries()) {
     const start = entries.length;
+    const reply = metadata.get(index);
+    const thoughts: Entry[] = [];
+    let thoughtIndex = 0;
     if (typeof message.content === "string") {
       const text = message.content.split("\n\nMentioned project files")[0]!;
       entries.push({
@@ -68,7 +73,10 @@ export function buildEntries(messages: ModelMessage[], replies: Reply[] = []): E
     } else
       for (const [partIndex, part] of message.content.entries()) {
         const id = `${index}-${partIndex}`;
-        if (part.type === "text")
+        if (part.type === "reasoning" && message.role === "assistant") {
+          const durationMs = reply?.thoughtDurationsMs?.[thoughtIndex++];
+          if (part.text.trim()) thoughts.push(thoughtEntry(id, part.text, durationMs));
+        } else if (part.type === "text")
           entries.push({
             id,
             role: message.role === "user" ? "you" : "agent",
@@ -93,9 +101,11 @@ export function buildEntries(messages: ModelMessage[], replies: Reply[] = []): E
             entries.push({ id: `${id}-diff`, role: "diff", text: value.diff.slice(0, 24000) });
         }
       }
-    const reply = metadata.get(index);
-    if (reply && entries.slice(start).some((entry) => entry.role === "agent" && entry.text.trim()))
-      entries.push(...replyEntries(reply));
+    const answer = entries.findIndex(
+      (entry, position) => position >= start && entry.role === "agent" && entry.text.trim(),
+    );
+    if (thoughts.length) entries.splice(answer < 0 ? start : answer, 0, ...thoughts);
+    if (reply && answer >= 0) entries.push(replyMetadata(reply));
   }
   return entries.slice(-250);
 }
@@ -152,6 +162,25 @@ export function groupEntries(
   }
   return result;
 }
+export function contextLines(step?: Reply): string[] {
+  if (!step || step.inputTokens === undefined || step.outputTokens === undefined) return [];
+  // AI SDK totals already include cache reads/writes and reasoning tokens.
+  const total = step.inputTokens + step.outputTokens;
+  const lines = [`${total.toLocaleString()} tokens`];
+  if (step.contextLimit) lines.push(`${((total / step.contextLimit) * 100).toFixed(1)}% context`);
+  if (
+    step.inputTokens > 0 &&
+    step.cacheReadTokens !== undefined &&
+    step.cacheReadTokens <= step.inputTokens
+  ) {
+    const percent = (step.cacheReadTokens / step.inputTokens) * 100;
+    lines.push(
+      `${percent >= 99 && percent < 100 ? Math.floor(percent * 10) / 10 : Math.round(percent)}% cached`,
+    );
+  }
+  return lines;
+}
+
 export function formatUsage(
   usage: SessionUsageLike,
   estimate: number,
@@ -163,19 +192,16 @@ export function formatUsage(
     usage.cost || (priced && (usage.inputTokens || usage.outputTokens))
       ? `$${usage.cost.toFixed(4)} estimated`
       : "unpriced";
-  const context =
-    latest?.inputTokens !== undefined && latest.outputTokens !== undefined
-      ? latest.inputTokens + latest.outputTokens
-      : undefined;
-  const size =
-    context === undefined ? `~${estimate.toLocaleString()} est tokens` : `${context.toLocaleString()} tokens`;
-  const ratio = limit
-    ? ` / ${limit.toLocaleString()} (${(((context ?? estimate) / limit) * 100).toFixed(1)}%)`
-    : "";
+  const context = contextLines(latest);
   return [
-    size + ratio + (context === undefined ? "" : " · last step"),
+    ...(context.length
+      ? context
+      : [
+          `~${estimate.toLocaleString()} est tokens`,
+          ...(limit ? [`${((estimate / limit) * 100).toFixed(1)}% est context`] : []),
+        ]),
     ...(usage.inputTokens || usage.outputTokens
-      ? [`${usage.inputTokens.toLocaleString()} input · ${usage.outputTokens.toLocaleString()} output`]
+      ? [`${usage.inputTokens.toLocaleString()} input`, `${usage.outputTokens.toLocaleString()} output`]
       : []),
     ...(usage.cacheReadTokens ? [`Cache read ${usage.cacheReadTokens.toLocaleString()}`] : []),
     ...(usage.cacheWriteTokens ? [`Cache write ${usage.cacheWriteTokens.toLocaleString()}`] : []),
