@@ -1,0 +1,4 @@
+# Keep source files consistent with the Biome formatter on Windows.
+*.ts text eol=lf
+*.tsx text eol=lf
+*.mjs text eol=lf

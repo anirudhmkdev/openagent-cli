@@ -2,6 +2,8 @@
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { startupMark } from "./core/profile";
+import { Project } from "./core/project";
+import { formatReport } from "./core/verification";
 
 startupMark("entry");
 
@@ -19,6 +21,9 @@ const args = parseArgs({
     "base-url": { type: "string" },
     plan: { type: "boolean" },
     allow: { type: "boolean" },
+    verify: { type: "boolean" },
+    setup: { type: "boolean" },
+    live: { type: "boolean" },
     sandbox: { type: "string" },
     json: { type: "boolean" },
     resume: { type: "string" },
@@ -31,10 +36,16 @@ const args = parseArgs({
   },
 });
 if (args.values.version) {
-  console.log("OpenAgent 0.1.0");
+  console.log("OpenAgent 0.2.0");
   process.exit(0);
 }
 if (args.values.help) {
+  console.log(`openagent doctor [--setup] [--live]   Check setup, save project defaults, optionally test inference (may incur charges)
+openagent setup                       Alias for doctor --setup
+openagent remember "note"             Save project context for future tasks
+openagent memory | forget ID          List or remove notes
+openagent report SESSION_ID           Last task report
+--verify                              Require passing checks, including for tasks with no observed changes\n`);
   console.log(
     `OpenAgent — terminal coding agent\n\nopenagent                        Start in the current project\nopenagent -p "task"              Run one task and exit\nopenagent models [provider]      Current Models.dev catalogue\nopenagent login PROVIDER         Store an API key in the OS credential store\nopenagent login chatgpt          ChatGPT device sign-in\nopenagent login github-copilot   GitHub device sign-in\nopenagent logout PROVIDER        Remove saved credentials\nopenagent sessions               List this project's sessions\n\n--cwd PATH  --provider ID  --model ID  --base-url URL\n--plan              Read-only planning\n--allow             Explicitly authorize tool mutations in headless mode\n--sandbox host      Explicitly use the host shell (no OS isolation)\n--json              Emit newline-delimited agent events\n--resume ID         Resume a session in this project\n--refresh           Refresh the catalogue\n--key-stdin         Read login API key from stdin without echo\n--adapter PACKAGE   Use an installed AI SDK adapter\n--factory NAME      Adapter factory export\n--provider-options JSON  Native SDK configuration (never put keys here)\n\nKeys: provider environment variable, OPENAGENT_API_KEY, or OS credential store.\nOAuth client registration: OPENAGENT_CHATGPT_CLIENT_ID / OPENAGENT_GITHUB_CLIENT_ID.`,
   );
@@ -169,41 +180,120 @@ async function main() {
     return;
   }
   const session = args.values.resume ? await store.load(args.values.resume, root) : undefined;
+  const project = new Project(root, store.directory);
+  const subcommand = !args.values.print && !args.values.task ? command : undefined;
+  if (subcommand && ["remember", "memory", "forget"].includes(subcommand)) {
+    const result = await project.memoryCommand(subcommand, args.positionals.slice(1).join(" "));
+    console.log(
+      args.values.json
+        ? JSON.stringify(subcommand === "memory" ? await project.notes() : { message: result })
+        : result,
+    );
+    return;
+  }
+  if (subcommand === "report") {
+    const report = (arg ? await store.load(arg, root) : session)?.lastReport;
+    if (!report) throw new Error("No report found. Use openagent report SESSION_ID.");
+    console.log(args.values.json ? JSON.stringify(report) : formatReport(report));
+    return;
+  }
+  const diagnostic = subcommand === "doctor" || subcommand === "setup";
+  if (!diagnostic && (args.values.live || args.values.setup))
+    throw new Error("Use openagent doctor --setup or --live.");
+  if (args.values.plan && args.values.verify) throw new Error("--verify requires Build mode.");
+  const defaults = await project.defaults();
+  const provider =
+    args.values.provider ??
+    session?.selection?.provider ??
+    process.env.OPENAGENT_PROVIDER ??
+    defaults?.provider ??
+    "openai";
+  const prior = session?.selection?.provider === provider ? session.selection : undefined;
+  const saved = defaults?.provider === provider ? defaults : undefined;
   let selection: import("./providers/registry").Selection = {
-    provider:
-      args.values.provider ?? session?.selection?.provider ?? process.env.OPENAGENT_PROVIDER ?? "openai",
-    model: args.values.model ?? session?.selection?.model ?? process.env.OPENAGENT_MODEL ?? "",
-    baseURL: args.values["base-url"] ?? session?.selection?.baseURL,
-    adapter: args.values.adapter ?? session?.selection?.adapter,
-    factory: args.values.factory ?? session?.selection?.factory,
+    provider,
+    model: args.values.model ?? prior?.model ?? process.env.OPENAGENT_MODEL ?? saved?.model ?? "",
+    baseURL: args.values["base-url"] ?? (prior ? prior.baseURL : saved?.baseURL),
+    adapter: args.values.adapter ?? prior?.adapter,
+    factory: args.values.factory ?? prior?.factory,
     options: args.values["provider-options"] ? JSON.parse(args.values["provider-options"]) : undefined,
   };
   const sandbox = args.values.sandbox ?? "workspace";
   if (!["host", "restricted", "workspace", "readonly"].includes(sandbox))
     throw new Error("--sandbox must be host, workspace or readonly.");
   let runtime: import("./integrations/runtime").Runtime | undefined;
+  const resolveSelection = async (signal?: AbortSignal) => {
+    const local = ["ollama", "lmstudio", "compatible"].includes(selection.provider);
+    if (!selection.baseURL && !local) await ensureCatalogue();
+    signal?.throwIfAborted();
+    if (!selection.model) {
+      if (local) {
+        const { listEndpointModels } = await import("./providers/endpoints");
+        const models = await listEndpointModels(
+          selection.provider,
+          selection.baseURL,
+          await endpointKey(selection.provider),
+        );
+        selection.model =
+          models.find((m) => m.tools === true)?.id ?? models.find((m) => m.tools !== false)?.id ?? "";
+      } else {
+        selection.model =
+          catalogue
+            .models(selection.provider)
+            .filter((m) => m.tools && m.status !== "deprecated")
+            .sort((a, b) => (b.releaseDate ?? "").localeCompare(a.releaseDate ?? ""))[0]?.id ?? "";
+      }
+      if (!selection.model)
+        throw new Error(`No tool-capable model found for ${selection.provider}. Choose --model.`);
+    }
+    return resolveModel(selection, catalogue, credentials);
+  };
+  if (diagnostic) {
+    const { doctor } = await import("./doctor");
+    const setup = Boolean(args.values.setup || subcommand === "setup");
+    const result = await doctor({
+      project,
+      selection,
+      setup,
+      live: Boolean(args.values.live),
+      plan: Boolean(args.values.plan),
+      config: args.values.config,
+      level: sandbox as import("./integrations/sandbox").SandboxLevel,
+      resolve: async () => {
+        if (setup && args.values["key-stdin"])
+          await credentials.set(selection.provider, { type: "api", key: await hiddenInput() });
+        try {
+          return await resolveSelection();
+        } catch (error) {
+          if (
+            !setup ||
+            !process.stdin.isTTY ||
+            args.values.json ||
+            !(error instanceof Error && error.message.startsWith("No API key"))
+          )
+            throw error;
+          await credentials.set(selection.provider, { type: "api", key: await hiddenInput() });
+          return resolveSelection();
+        }
+      },
+    });
+    console.log(
+      args.values.json
+        ? JSON.stringify(result)
+        : result.checks.map((c) => `[${c.status}] ${c.name} · ${c.detail}`).join("\n"),
+    );
+    if (!result.ok) process.exitCode = 1;
+    return;
+  }
   const agent = new Agent({
     root,
     policy: new Policy(args.values.plan ? "plan" : "build", args.values.allow ? "auto" : "prompt"),
     sandbox: args.values.sandbox === "host" ? "host" : "restricted",
     store,
     session,
+    requireVerification: args.values.verify,
     prepareRun: async (signal) => {
-      if (!selection.baseURL && !["ollama", "lmstudio", "compatible"].includes(selection.provider))
-        await ensureCatalogue();
-      signal?.throwIfAborted();
-      if (!selection.model) {
-        if (["ollama", "lmstudio", "compatible"].includes(selection.provider))
-          throw new Error("Specify the local/compatible model using --model.");
-        const candidates = catalogue
-          .models(selection.provider)
-          .filter((m) => m.tools && m.status !== "deprecated")
-          .sort((a, b) => (b.releaseDate ?? "").localeCompare(a.releaseDate ?? ""));
-        const model = candidates[0];
-        if (!model) throw new Error(`No tool-capable model found for ${selection.provider}; choose --model.`);
-        selection.model = model.id;
-      }
-      const resolved = await resolveModel(selection, catalogue, credentials);
+      const resolved = await resolveSelection(signal);
       signal?.throwIfAborted();
       agent.model = resolved.model;
       const rates = resolved.info?.cost;
@@ -236,6 +326,7 @@ async function main() {
         return;
       }
       if (e.type === "text") process.stdout.write(e.text);
+      else if (e.type === "report") console.error(`\n${formatReport(e.report)}`);
       else if (e.type === "tool-call") console.error(`\n→ ${e.tool} ${JSON.stringify(e.input)}`);
       else if (e.type === "tool-result") console.error(`← ${e.tool} ${JSON.stringify(e.output)}`);
       else if (e.type === "error" || e.type === "tool-error") console.error(e.error);
@@ -284,8 +375,14 @@ async function main() {
       void runtime?.close();
     },
     onCommand: async (command, arg, ui) => {
+      if (["remember", "memory", "forget"].includes(command)) return project.memoryCommand(command, arg);
+      if (command === "report")
+        return agent.session.lastReport
+          ? formatReport(agent.session.lastReport)
+          : "No task report in this session.";
       if (command === "new") {
         await agent.save();
+        agent.options.policy.clearGrants();
         agent.session = newSession(root);
         agent.workspace.changes = agent.session.changes;
         ui.refresh();
@@ -304,6 +401,7 @@ async function main() {
         if (id === "deny") return;
         await agent.save();
         agent.session = await store.load(id, root);
+        agent.options.policy.clearGrants();
         agent.workspace.changes = agent.session.changes;
         if (agent.session.selection) selection = { ...agent.session.selection };
         ui.refresh();
@@ -318,6 +416,7 @@ async function main() {
         if (decision === "delete") {
           await store.delete(id, root);
           if (id === agent.session.id) {
+            agent.options.policy.clearGrants();
             agent.session = newSession(root);
             agent.workspace.changes = agent.session.changes;
           }

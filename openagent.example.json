@@ -1,5 +1,9 @@
 {
   "lsp": true,
+  "verification": {
+    "commands": ["bun run test", "bun run typecheck", "bun run lint"],
+    "maxRetries": 2
+  },
   "mcp": {},
   "hooks": {}
 }

@@ -2,11 +2,35 @@
 
 A Bun and TypeScript terminal coding agent with OpenTUI Solid, Vercel AI SDK, explicit permissions, and project-bound sessions.
 
+Version 0.2.0 adds live provider diagnostics, automatic checks with bounded repairs, project memory, project setup, and branch-aware task reports.
+
 ## Install and run
 
 Requires **Bun 1.5.0 or newer**. Install Bun using the instructions at [bun.sh](https://bun.sh/docs/installation). Optional TypeScript language-server diagnostics also require Node 22.22.2 or newer.
 
-From this checkout:
+### First run
+
+With a running tool-capable Ollama model, install dependencies, build, check the environment, validate live inference and save project defaults in one command.
+
+```sh
+bun run setup --provider ollama --live
+```
+
+On Windows, first set `$env:OPENAGENT_WSL_DISTRO = 'Ubuntu'` to select a trusted WSL 2 distribution with bubblewrap. For read-only use, add `--plan` to skip the shell check. For another provider, pass `--provider` and `--model`. For API-key providers, interactive setup prompts for a missing key and saves it in the OS credential store. Omit `--live` to skip model inference.
+
+For an already installed CLI, run in each project where you want defaults.
+
+```sh
+openagent doctor --setup --provider openai --model MODEL_ID --live
+openagent doctor --json
+openagent
+```
+
+`openagent setup` is an alias for `openagent doctor --setup`. Doctor checks Bun, Git, project memory, verification configuration, shell availability and model setup. It does not execute project hooks or project tests. A protected branch is reported as a warning so planning remains available. Without `--live`, adapter loading alone cannot confirm the model works. The live probe makes two small inference requests that may incur charges. It asks the model to call an isolated lookup tool and return its random code. No repository files, memories or session messages are included in that probe.
+
+Setup saves the provider, model and optional credential-free base URL outside the checkout after checks pass. Shell privileges and credentials are excluded. CLI flags override saved defaults. Projects without defaults can still be used with explicit flags.
+
+For a manual build from this checkout:
 
 ```sh
 bun install --frozen-lockfile
@@ -75,6 +99,8 @@ Mention `@src/main.ts` or `@"path with spaces.ts"` to attach file contents. Repo
 | `/plan`, `/build` | Switch mode; Plan denies file mutations, shell and extensions |
 | `/models`, `/model provider/model-id` | Switch model without discarding messages |
 | `/sessions`, `/resume ID`, `/new` | Resume a project session or start a new one |
+| `/remember TEXT`, `/memory`, `/forget ID` | Save, list or delete project notes |
+| `/report` | Show the last task's check results and file edits |
 | `/delete-session [ID]` | Delete saved history after confirmation |
 | `/checkpoint [label]`, `/checkpoints`, `/undo` | Create/select/restore file-tool checkpoints |
 | `/map` | Compact source symbol/import map |
@@ -94,6 +120,46 @@ openagent --resume SESSION_ID
 ```
 
 Without `--allow`, headless mutations fail closed. `--allow` authorizes tool actions for that invocation. `--json` emits newline-delimited events to stdout; diagnostics go to stderr. Exit status is nonzero on task failure. Do not wrap untrusted external requests in an unrestricted `--allow --sandbox host` service.
+
+### Project memory
+
+```sh
+openagent remember "Use the existing database migration helpers."
+openagent memory
+openagent forget MEMORY_ID
+```
+
+Only explicit notes are saved. Up to 32 notes of 500 characters each are kept per canonical project directory under the session data directory's `projects` folder. Notes are plain text sent to the selected model on each task, across sessions and branches in this checkout. Keep secrets out of them. Forgetting a note removes it from future context, but does not erase previous conversations. Notes cannot grant tool permissions.
+
+### Automatic checks and task reports
+
+Build mode detects `test`, `typecheck` and `lint` scripts in the root `package.json` using Bun, pnpm, Yarn or npm based on lockfiles. Checks run after file edits or potentially modifying commands, hooks or MCP tools. They use the same command approval and sandbox as other tools. Only run trusted scripts. Install the required toolchain inside the chosen sandbox. Plan mode skips execution.
+
+Override detection in `.openagent/config.json`, including for projects in other languages.
+
+```json
+{
+  "verification": {
+    "commands": ["bun run test", "bun run typecheck", "bun run lint"],
+    "maxRetries": 2
+  }
+}
+```
+
+The first nonzero exit sends bounded, redacted failure output back to the model. Each repair restarts the checks, up to two repairs by default, configurable from zero to three within the task step limit. Commands denied by policy or unavailable sandboxes stop verification. An empty command list disables automatic checks. The agent reports edits without checks as `unverified`.
+
+Use `--verify` to **require passing checks even if the model makes no edits**. This also makes missing checks a nonzero exit. The following example uses the default isolated shell.
+
+```sh
+openagent -p "Fix the failing tests" --allow --verify --json
+openagent report SESSION_ID --json
+```
+
+Read the final `report` event before `done`. It records the session, branch, file-tool paths, commands, exit codes, output excerpts, repairs and elapsed time. The latest report is saved with the session. Only a successful final check sequence earns `verified`. Other outcomes are `no-changes`, `unverified`, `failed`, `blocked` and `interrupted`. A passing check only establishes what that check covers. External shell or extension edits are not inventoried as file-tool changes.
+
+### Branch protection
+
+Start on a feature branch. Sessions remember the branch where they first run, including across resumes. OpenAgent checks before mutations and blocks writes, commands and undo on `main`, `master`, detached HEAD or a branch different from the session's. Switch back or use `/new` after changing branches. Direct branch-changing and push commands are reserved for the user. This local guard does not change GitHub settings, install Git hooks or constrain arbitrary scripts run outside isolation. Non-Git folders are supported without branch protection.
 
 ## Command isolation and undo
 

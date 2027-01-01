@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import type { ModelMessage } from "ai";
 import type { Checkpoint } from "./checkpoints";
 import { safe, type Todo } from "./events";
+import type { TaskReport } from "./verification";
 import type { Change } from "./workspace";
 
 export type Session = {
@@ -17,6 +18,8 @@ export type Session = {
   todos: Todo[];
   changes: Change[];
   checkpoints?: Checkpoint[];
+  branch?: string | null;
+  lastReport?: TaskReport;
   selection?: { provider: string; model: string; baseURL?: string; adapter?: string; factory?: string };
 };
 export function newSession(root: string): Session {

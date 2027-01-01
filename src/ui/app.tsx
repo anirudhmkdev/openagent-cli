@@ -11,6 +11,7 @@ import { createSignal, For, onCleanup, Show } from "solid-js";
 import type { Agent } from "../core/agent";
 import { type Action, type AgentEvent, type Decision, errorMessage } from "../core/events";
 import { startupMark } from "../core/profile";
+import { formatReport } from "../core/verification";
 
 extend({ diff: DiffRenderable });
 declare module "@opentui/solid" {
@@ -30,6 +31,10 @@ const commands = [
   "map",
   "compact",
   "usage",
+  "memory",
+  "remember",
+  "forget",
+  "report",
   "skills",
   "agents",
   "refresh",
@@ -183,6 +188,8 @@ export function App(props: AppProps) {
     if (e.type === "tool-error" || e.type === "error") append("error", e.error);
     if (e.type === "output") append("tool", `${e.tool} › ${e.text}`.slice(0, 4000));
     if (e.type === "status") setStatus(e.text);
+    if (e.type === "report")
+      append(["failed", "blocked"].includes(e.report.status) ? "error" : "system", formatReport(e.report));
     if (e.type === "done") {
       dialogEpoch++;
       if (dialog()) finish("deny");

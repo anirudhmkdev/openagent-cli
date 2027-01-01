@@ -1,3 +1,5 @@
+import type { TaskReport } from "./verification";
+
 export type Mode = "plan" | "build";
 export type Decision = "once" | "always" | "deny";
 export type Action = {
@@ -15,6 +17,7 @@ export type AgentEvent =
   | { type: "status"; text: string }
   | { type: "usage"; inputTokens: number; outputTokens: number; cost: number }
   | { type: "request"; overheadMs: number }
+  | { type: "report"; report: TaskReport }
   | { type: "done"; interrupted: boolean }
   | { type: "error"; error: string };
 export type Todo = { text: string; status: "pending" | "in_progress" | "done" };

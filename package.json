@@ -1,6 +1,6 @@
 {
   "name": "@openagent/cli",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "A terminal coding agent with explicit permissions and project-bound history",
   "type": "module",
   "bin": {
@@ -8,6 +8,7 @@
   },
   "files": ["bin", "dist", "README.md", "LICENSE", "openagent.example.json", "docs/VERIFICATION.md", "docs/SOURCES.md"],
   "scripts": {
+    "setup": "bun install --frozen-lockfile && bun run build && bun --no-env-file bin/openagent.mjs doctor --setup",
     "dev": "bun --no-env-file --preload @opentui/solid/preload src/cli.ts",
     "build": "bun scripts/build.ts",
     "typecheck": "bun node_modules/typescript/bin/tsc --noEmit",

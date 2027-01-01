@@ -32,6 +32,13 @@ const configSchema = z
         afterEdit: z.array(z.string()).optional(),
       })
       .default({}),
+    verification: z
+      .object({
+        commands: z.array(z.string().trim().min(1).max(4096)).max(12),
+        maxRetries: z.number().int().min(0).max(3).default(2),
+      })
+      .strict()
+      .optional(),
     lsp: z
       .union([
         z.boolean(),
@@ -48,10 +55,19 @@ const configSchema = z
   })
   .strict();
 
+export async function readConfig(root: string, configPath?: string) {
+  const text = await readFile(configPath ?? join(root, ".openagent", "config.json"), "utf8").catch(
+    (error: any) => {
+      if (error.code !== "ENOENT") throw error;
+      return "";
+    },
+  );
+  return { text, config: configSchema.parse(text ? JSON.parse(text) : {}) };
+}
 export class Runtime {
   readonly extensions: Extensions;
   readonly sandbox: CommandSandbox;
-  private initialized = false;
+  private initialized?: "plan" | "build";
   private connections?: McpConnections;
   private servers = new Map<string, LanguageServer>();
   private config: z.infer<typeof configSchema> = configSchema.parse({});
@@ -64,30 +80,29 @@ export class Runtime {
     this.sandbox = new CommandSandbox(agent.workspace.root, level);
   }
   async initialize(signal?: AbortSignal) {
-    if (this.initialized) return;
-    const agent = this.agent,
-      _emit = agent.options.emit;
-    const text = await readFile(
-      this.configPath ?? join(agent.workspace.root, ".openagent", "config.json"),
-      "utf8",
-    ).catch((error: any) => {
-      if (error.code !== "ENOENT") throw error;
-      return "";
-    });
+    const agent = this.agent;
+    if (this.initialized === "build" || this.initialized === agent.options.policy.mode) return;
+    const { text, config } = await readConfig(agent.workspace.root, this.configPath);
     if (text) {
-      const config = configSchema.parse(JSON.parse(text));
-      if (Object.keys(config.mcp).length || config.lsp || Object.keys(config.hooks).length)
+      if (
+        agent.options.policy.mode === "build" &&
+        (Object.keys(config.mcp).length ||
+          config.lsp ||
+          Object.keys(config.hooks).length ||
+          config.verification?.commands.length)
+      )
         await agent.options.policy.authorize(
           { kind: "extension", tool: "project-config", target: text },
           signal,
         );
-      this.config = config;
+      if (agent.options.policy.mode === "build") this.config = config;
     }
     signal?.throwIfAborted();
     await this.extensions.discover();
     signal?.throwIfAborted();
     agent.options.agents = this.extensions.agents;
-    if (this.extensions.skills.length || this.extensions.agents.length)
+    agent.options.verification = this.config.verification;
+    if (!this.initialized && (this.extensions.skills.length || this.extensions.agents.length))
       agent.options.system = `${agent.options.system ?? ""}\nAvailable skills: ${this.extensions.skills.map((s) => `${s.name}: ${s.description}`).join("; ")}\nCustom agents: ${this.extensions.agents.map((a) => `${a.name}: ${a.description}`).join("; ")}`;
     agent.options.command = (command, signal, emit) => this.sandbox.run(command, signal, emit);
     agent.options.beforeRun = (signal) =>
@@ -192,7 +207,7 @@ export class Runtime {
           ),
         );
     }
-    this.initialized = true;
+    this.initialized = agent.options.policy.mode;
   }
   async diagnose(path: string) {
     if (!this.config.lsp)
@@ -235,6 +250,9 @@ export class Runtime {
     return new Checkpoints(this.agent.workspace, this.agent.session.checkpoints).create(label);
   }
   async restore(id?: string) {
+    if (this.agent.options.policy.mode === "plan")
+      throw new Error("Plan mode blocks checkpoint restoration.");
+    await (await this.agent.branchGuard()).check();
     const checkpoints = this.agent.session.checkpoints ?? [],
       point = id
         ? checkpoints.find((c) => c.id === id)

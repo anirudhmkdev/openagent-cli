@@ -13,6 +13,7 @@ export type Change = { path: string; before: string | null; after: string | null
 export class Workspace {
   readonly root: string;
   changes: Change[] = [];
+  beforeWrite?: () => Promise<void>;
   private cached?: { time: number; paths: string[] };
   private scanning?: Promise<string[]>;
   constructor(root: string) {
@@ -73,6 +74,7 @@ export class Workspace {
     } catch (e: any) {
       if (e.code !== "ENOENT") throw e;
     }
+    await this.beforeWrite?.();
     await mkdir(dirname(target), { recursive: true });
     // Recheck after creating parents; no symlink traversal through newly created directories.
     await this.path(path);
@@ -111,6 +113,7 @@ export class Workspace {
   async remove(path: string): Promise<Change> {
     const target = await this.path(path),
       before = await this.read(path);
+    await this.beforeWrite?.();
     await unlink(target);
     this.cached = undefined;
     const change = {

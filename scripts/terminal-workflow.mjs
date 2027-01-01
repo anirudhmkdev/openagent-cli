@@ -174,6 +174,23 @@ async function inspect() {
     lines = view.split("\n");
   if (!view.includes("Permission required")) lastPermission = "";
   if (stage === "boot" && view.includes("Ask OpenAgent")) {
+    stage = "remember";
+    send("/remember Use small, focused tests.");
+    return;
+  }
+  if (stage === "remember" && view.includes("Remembered in this project")) {
+    stage = "memory";
+    send("/memory");
+    return;
+  }
+  if (stage === "memory" && view.includes("Use small, focused tests.")) {
+    const note = lines.find((line) => line.includes("Use small, focused tests."))?.match(/[0-9a-f-]{36}/i);
+    if (!note) return;
+    stage = "forget";
+    send(`/forget ${note[0]}`);
+    return;
+  }
+  if (stage === "forget" && view.includes("Forgot project memory")) {
     stage = "mention";
     terminal.write("Fix answer and verify @ma\t");
     return;
@@ -206,6 +223,12 @@ async function inspect() {
     return;
   }
   if (stage === "run" && view.includes("Terminal workflow verified.") && view.includes("○ ready")) {
+    stage = "report";
+    terminal.write("\u000c");
+    send("/report");
+    return;
+  }
+  if (stage === "report" && view.includes("Task unverified") && view.includes("answer.txt")) {
     stage = "usage";
     send("/usage");
     return;

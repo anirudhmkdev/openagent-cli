@@ -1,5 +1,17 @@
 # OpenAgent verification
 
+## Version 0.2.0
+
+The Windows release checks use Bun 1.5.0, Node 26.15.0 and Ubuntu WSL 2. Live inference was exercised locally with Qwen3-0.6B Q8_0 and llama.cpp b13880 through the OpenAI-compatible adapter. The provider probe required a structured tool call with a validated argument and a streamed reply containing a fresh random code. A separate strict task in a disposable sample project initially returned without creating the requested file. The shell check failed, the model used the write tool after receiving that error, and the repeated WSL check passed. This is one small end-to-end example. It does not establish performance on general coding tasks or compatibility with cloud accounts.
+
+All 57 tests across 10 files passed with 210 assertions, including the optional WSL isolation test. Type checking, Biome and the 76-artifact build passed. Automated tests use controlled HTTP responses for repeatable failures, permission denials, cancellation, repair limits and report assertions. The CLI integration test executes actual shell commands and verifies persisted settings, memory and report retrieval. Branch tests use disposable repositories. The Windows ConPTY workflow also exercises the memory and report commands.
+
+To reproduce, run `bun run typecheck`, `bun run lint`, `bun run build` and `bun test`. On Windows set `OPENAGENT_TEST_WSL=1` for the Ubuntu bubblewrap test. Run `node scripts/terminal-workflow.mjs` after building. To check a running model separately use `openagent doctor --live --provider compatible --base-url http://127.0.0.1:8080/v1 --model MODEL_ID`. No cloud API key or live OAuth sign-in was used for this release.
+
+## Historical 0.1.0 evidence
+
+The remainder records the earlier baseline. Its provider coverage, counts, branch references and performance measurements apply to that version only.
+
 Verified locally on Windows with Bun 1.5.0, Node 26.13.0 and Ubuntu WSL 2 on 2026-12-30. This report distinguishes actual processes and terminal interactions from controlled model-protocol fixtures. No real LLM provider call or account sign-in has been completed.
 
 ## Checks

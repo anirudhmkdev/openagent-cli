@@ -3,6 +3,7 @@ import type { Action, Decision, Mode } from "./events";
 
 export type PermissionLevel = "prompt" | "auto" | "deny";
 export class Policy {
+  beforeAction?: (action: Action) => Promise<void>;
   private grants = new Set<string>();
   private pending = Promise.resolve();
   constructor(
@@ -12,6 +13,12 @@ export class Policy {
   ) {}
 
   async authorize(action: Action, signal?: AbortSignal): Promise<void> {
+    await this.approve(action, signal);
+    signal?.throwIfAborted();
+    if (action.kind !== "read" && action.kind !== "network") await this.beforeAction?.(action);
+    signal?.throwIfAborted();
+  }
+  private async approve(action: Action, signal?: AbortSignal): Promise<void> {
     signal?.throwIfAborted();
     if (action.kind === "read") return;
     if (this.mode === "plan" && action.kind !== "network")
