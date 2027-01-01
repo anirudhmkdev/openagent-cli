@@ -1,10 +1,38 @@
 # OpenAgent verification
 
-Verified locally on Windows with Bun 1.5.0, Node 26.13.0 and Ubuntu WSL 2 on 2026-12-30. This report distinguishes actual processes and terminal interactions from controlled model-protocol fixtures. No real LLM provider call or account sign-in has been completed.
+**Development build.** The independent review covered `86ac8d6`. See the [review ledger](REVIEW.md) for fixes and remaining checks. A follow-up independent review is pending.
 
-## Checks
+## January 1, 2027 · `7d24dbd`
 
-The current source passes TypeScript 7.1.2 type checking, Biome 2.6.12 lint, and 45 tests / 134 assertions across eight files. The full run includes `OPENAGENT_TEST_WSL=1`. Dependency audit reports no vulnerabilities in 386 checked packages. Build, packaged installation and final-review status are updated below as those gates finish.
+The latest checks used Windows, Bun 1.5.0, Node 26.13.0 and Ubuntu WSL 2. The terminal tests launched the built CLI in Windows ConPTY and used local HTTP fixtures for model responses.
+
+| Check | Result |
+| --- | --- |
+| `bun run typecheck` and `bun run lint` | Passed. Biome checked 56 files. |
+| `bun run build` | Passed with 84 build artifacts. |
+| `bun test` on Windows | 103 passed, 2 skipped, 0 failed. The run covered 11 files and 450 assertions. |
+| Instruction symlink regression | Passed separately in Ubuntu WSL using the Linux Bun runtime. The test skips on Windows. |
+| `OPENAGENT_TEST_WSL=1` with `bun test tests/sandbox.test.ts` | Both tests passed, including the opt-in WSL 2 bubblewrap test. |
+| `node scripts/tui-auth-smoke.mjs` | Passed. A fresh process authenticated with the saved synthetic key, then removed it. |
+| `node scripts/terminal-workflow.mjs` | Passed. Eight model calls, two permission prompts, mouse approval, file mentions, a user question, model switches, compaction, undo, session resume and deletion. |
+
+All 105 distinct tests passed across the Windows and WSL runs. On the restricted Windows runner, the credential store, junctions, symlinks, process trees and language server required normal local OS access.
+
+### Credential restart
+
+The baseline run confirmed that Windows Credential Manager retained the key after exit. A fresh interactive launch selected OpenAI instead of the connected fixture provider. OpenAgent now records provider IDs in settings and looks up saved credentials on launch.
+
+The [restart test](../scripts/tui-auth-smoke.mjs) filters the provider picker, pastes a synthetic key into the masked prompt, and checks the OS store. It exits with `/exit` and starts a second CLI process in the same isolated data directory, without a provider override or `OPENAGENT_API_KEY`. The loopback server accepts the request only when the bearer token matches. The test checks the returned model ID, scans terminal output and saved files for the key, removes the credential in the picker, and verifies deletion in the OS store. Local results are in `.qa/tui-auth-verification.json`.
+
+### Terminal and session coverage
+
+The [renderer tests](../tests/ui.test.tsx) cover resizing from narrow to wide layouts, search and navigation through 130 provider options, session controls, masked input, collapsed reasoning indicators, and Escape interruption. A resumed conversation displays the original model alongside a different current selection. The test uses 1,000 tokens for the latest step against a 4,000-token limit, with larger cumulative session totals and separate cache counts. It also exercises the expandable MCP sidebar with supplied connection states. Separate integration tests run real MCP SDK servers over stdio and Streamable HTTP.
+
+The [terminal workflow](../scripts/terminal-workflow.mjs) records its results in `.qa/terminal-workflow.json`. Both terminal scripts use the built checkout. Live provider inference, account sign-in, a new consumer package audit, and fresh performance measurements remain outside this run.
+
+## December 30, 2026 · earlier verification
+
+The earlier build passed type checking, lint, and 45 tests with 134 assertions across eight files. That run included WSL isolation. Its dependency audit reported zero vulnerabilities across 386 checked packages.
 
 Actual subprocess and terminal coverage:
 
@@ -18,6 +46,8 @@ Actual subprocess and terminal coverage:
 Evidence is retained locally under ignored `.qa/`: `full-tests.log`, `install-verification.json`, `terminal-workflow.json` and its terminal capture, `auth-verification.json`, `provider-audit.json`, `dependency-audit.log`, and benchmark JSON. Reproduction scripts live in `scripts/` and test cases in `tests/`.
 
 ## Provider coverage and missing input
+
+Catalogue and adapter counts below come from the December 30 snapshot. The January 1 restart test used a local compatible endpoint.
 
 | Coverage | Observed result |
 | --- | --- |
@@ -35,7 +65,7 @@ To finish real validation, provide at least one API key through secure `openagen
 
 GitLab's `gitlab-ai-provider` is deliberately omitted from the default optional dependencies: its current version requires a vulnerable Zod 3 release. Installing it separately enables the generic loader but accepts that upstream risk. This is a documented exception to out-of-box catalogue coverage. Patched parse5 8.1.1 is pinned for the source compiler; build and TUI checks pass with it.
 
-## Measured speed
+## Measured speed · December 30, 2026
 
 Measurements are from this machine, not universal guarantees. No benchmark includes a remote model's latency. Startup measures the built app launched inside an already-running Windows ConPTY shell; it does not include creating a new terminal window. Request overhead uses a preconfigured local compatible endpoint; cold catalogue refresh, vault interaction, OAuth and configured integration startup are separate work.
 
@@ -54,15 +84,14 @@ Independent read-only tools pass a barrier-based concurrency test. Mutations, co
 
 ## Deliberate scope and limits
 
-- A normal local `feat/openagent` branch in the user-selected empty workspace is used. Nothing has been published, pushed, globally installed or merged elsewhere.
-- User preapproval replaces design/plan sign-off pauses. Implementation uses the Superpowers inline workflow and one independent final reviewer.
-- Solid 1.9.21 is the newest compatible OpenTUI peer, instead of incompatible Solid 2. TypeScript 6.0.3 is an optional server compatibility dependency; the app checker is TypeScript 7.1.2.
+- The feature branch `feat/opencode-parity-gaps` contains the January 1 implementation and verification updates.
+- The December build used Solid 1.9.21, TypeScript 6.0.3 for optional server compatibility, and TypeScript 7.1.2 for app checks.
 - OAuth client ownership stays explicit; the application does not impersonate another product's registration. Real subscription compatibility remains unproven until authorized account testing.
 - Built startup avoids the source JSX compiler preload, and the named launcher disables project `.env` loading so an untrusted working directory cannot supply initial provider configuration. Direct Bun invocation must retain `--no-env-file` as shown in the README.
 - File-tool undo is conflict-checked text restoration. Arbitrary shell, MCP, hooks, network and external side effects are not reversible; secrets redacted from saved snapshots cannot be reconstructed. An authorized host command has the user's full OS access.
 - macOS has explicit host execution only; Windows isolation requires an explicitly selected WSL 2 distribution with bubblewrap. Missing isolation fails closed.
-- Context use is a text-length estimate; usage comes from SDK responses. Dollar totals use advertised input/output rates and omit provider-specific discounts or billing rules. Unknown rates remain unpriced.
+- The context display uses the latest step's SDK input and output counts when available. It labels the text-length fallback as an estimate. Session totals include previous steps. Dollar estimates use advertised input/output rates and omit provider-specific discounts or billing rules.
 
-## Final gates
+## Earlier package verification
 
-Source checks and full 45-test suite passed. Build produced 72 artifacts. The 79-file, 1.45 MB tarball installed in an isolated consumer project. Its actual Windows `openagent.exe` command successfully ignored an adversarial project `.env` and reached only the configured local endpoint. The refreshed installed full task and real ConPTY workflow passed. The independent whole-project review is pending. Production certification and real provider/account coverage are not claimed.
+The December 30 build produced 72 artifacts. Its 79-file, 1.45 MB tarball installed in an isolated consumer project. The Windows `openagent.exe` launcher ignored a project `.env` and reached only the configured local endpoint. The installed task and ConPTY workflow passed. These package results apply to the earlier build.
