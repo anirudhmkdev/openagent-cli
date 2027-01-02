@@ -2,7 +2,7 @@ import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { jsonSchema, type ToolSet, tool } from "ai";
 import { abortable } from "../core/async";
-import { type Emit, safe } from "../core/events";
+import { type Emit, registerSecret, safe } from "../core/events";
 import type { Policy } from "../core/policy";
 
 export type McpConfig = {
@@ -14,6 +14,7 @@ export type McpConfig = {
 };
 export class McpConnections {
   private clients: Client[] = [];
+  private names = new Set<string>();
   private mutations = { tail: Promise.resolve() };
   async connect(
     name: string,
@@ -26,13 +27,16 @@ export class McpConnections {
       {
         kind: "extension",
         tool: "mcp:connect",
-        target: `${name}: ${config.command ?? config.url}`,
+        target: `${name}: ${config.command ? "HOST execution outside the command sandbox" : "remote MCP"}\n${JSON.stringify(config, null, 2)}`,
       },
       context.signal,
     );
     context.signal?.throwIfAborted();
     const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
     const client = new Client({ name: "OpenAgent", version: "0.3.0" });
+    client.onclose = () => {
+      if (this.names.delete(name)) emit({ type: "mcp-status" });
+    };
     let transport: Transport;
     if (config.command) {
       const { StdioClientTransport } = await import("@modelcontextprotocol/sdk/client/stdio.js");
@@ -42,6 +46,7 @@ export class McpConnections {
       for (const [key, variable] of Object.entries(config.env ?? {})) {
         if (!process.env[variable]) throw new Error(`MCP environment reference ${variable} is unset.`);
         env[key] = process.env[variable]!;
+        registerSecret(env[key]!);
       }
       context.signal?.throwIfAborted();
       transport = new StdioClientTransport({
@@ -49,7 +54,7 @@ export class McpConnections {
         args: config.args,
         env,
         cwd: config.cwd,
-        stderr: "pipe",
+        stderr: "ignore",
       });
     } else if (config.url) {
       const { StreamableHTTPClientTransport } = await import(
@@ -61,6 +66,8 @@ export class McpConnections {
       await abortable(client.connect(transport), context.signal);
       const definitions = await client.listTools(undefined, { signal: context.signal });
       this.clients.push(client);
+      this.names.add(name);
+      emit({ type: "mcp-status" });
       const queue = context.mutations ?? this.mutations;
       const result: ToolSet = {};
       for (const definition of definitions.tools) {
@@ -104,8 +111,12 @@ export class McpConnections {
       throw error;
     }
   }
+  connectedNames() {
+    return [...this.names];
+  }
   async close() {
     await Promise.all(this.clients.map((client) => client.close()));
     this.clients = [];
+    this.names.clear();
   }
 }

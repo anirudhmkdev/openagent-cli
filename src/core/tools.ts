@@ -18,6 +18,7 @@ export type ToolContext = {
   command?: (command: string, signal: AbortSignal, emit: Emit) => Promise<unknown>;
   onChange?: () => Promise<unknown>;
   onTodo?: (items: Todo[]) => void;
+  commandShell?: string;
 };
 
 export async function hostCommand(
@@ -88,6 +89,13 @@ export async function hostCommand(
 
 export function createTools(ctx: ToolContext): ToolSet {
   const writes = ctx.mutations ?? { tail: Promise.resolve() };
+  const validateChange = async () => {
+    try {
+      return await ctx.onChange?.();
+    } catch (error) {
+      return { error: errorMessage(error), mutationCompleted: true };
+    }
+  };
   const define = (
     name: string,
     description: string,
@@ -106,7 +114,11 @@ export function createTools(ctx: ToolContext): ToolSet {
         const run = async () => {
           ctx.signal.throwIfAborted();
           await ctx.policy.authorize(
-            { tool: name, target: input.path ?? input.command ?? input.url ?? input.diff ?? name, kind },
+            {
+              tool: name,
+              target: kind === "write" ? JSON.stringify(input) : (input.command ?? input.url ?? name),
+              kind,
+            },
             ctx.signal,
           );
           ctx.signal.throwIfAborted();
@@ -168,7 +180,7 @@ export function createTools(ctx: ToolContext): ToolSet {
       "write",
       async (i) => {
         const change = await ctx.workspace.write(i.path, i.content);
-        const validation = await ctx.onChange?.();
+        const validation = await validateChange();
         return { path: change.path, diff: change.diff, validation };
       },
     ),
@@ -179,7 +191,7 @@ export function createTools(ctx: ToolContext): ToolSet {
       "write",
       async (i) => {
         const change = await ctx.workspace.edit(i.path, i.oldText, i.newText);
-        const validation = await ctx.onChange?.();
+        const validation = await validateChange();
         return { path: change.path, diff: change.diff, validation };
       },
     ),
@@ -211,10 +223,11 @@ export function createTools(ctx: ToolContext): ToolSet {
         }
         const results = [];
         for (const entry of prepared) {
+          ctx.signal.throwIfAborted();
           const change = entry.deleting
             ? await ctx.workspace.remove(entry.path)
             : await ctx.workspace.write(entry.path, entry.content);
-          const validation = await ctx.onChange?.();
+          const validation = await validateChange();
           results.push({ path: change.path, diff: change.diff, validation });
         }
         return results;
@@ -246,7 +259,7 @@ export function createTools(ctx: ToolContext): ToolSet {
     ),
     bash: define(
       "bash",
-      `Run a project command using ${process.platform === "win32" ? "PowerShell" : "bash"}. Commands require permission; check exitCode.`,
+      `Run a project command using ${ctx.commandShell ?? (process.platform === "win32" ? "PowerShell" : "bash")}. Commands require permission; check exitCode.`,
       z.object({ command: z.string().min(1).max(16_000) }),
       "command",
       async (i) => {

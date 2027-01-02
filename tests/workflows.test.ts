@@ -109,7 +109,7 @@ test("debug executes a real passing baseline, requests regression coverage, reco
     "--sandbox",
     "host",
   );
-  const report = events.at(-2).report;
+  const report = events.findLast((event: any) => event.type === "report").report;
   expect(report.status).toBe("verified");
   expect(report.debug.baseline[0].exitCode).toBe(0);
   expect(report.checks.map((c: any) => c.exitCode === 0)).toEqual([false, true]);

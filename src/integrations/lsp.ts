@@ -18,12 +18,14 @@ export class LanguageServer {
   private listeners = new Set<(params: any) => void>();
   private versions = new Map<string, number>();
   private closed = false;
+  private diagnosticClosers = new Set<() => void>();
   constructor(
     readonly command: string[],
     readonly root: string,
     readonly initializationOptions: Record<string, unknown> = {},
   ) {}
   async start() {
+    if (this.closed) throw new Error("Language server closed.");
     if (this.child) return;
     this.child = Bun.spawn(this.command, {
       cwd: this.root,
@@ -35,7 +37,11 @@ export class LanguageServer {
       detached: process.platform !== "win32",
     });
     void this.read(this.child.stdout);
-    void new Response(this.child.stderr).text();
+    void (async () => {
+      for await (const _chunk of this.child!.stderr) {
+        /* drain without retaining arbitrary stderr */
+      }
+    })();
     void this.child.exited.then(() => {
       for (const p of this.pending.values()) {
         clearTimeout(p.timer);
@@ -57,6 +63,7 @@ export class LanguageServer {
     try {
       for await (const chunk of stream) {
         buffer = Buffer.concat([buffer, chunk]);
+        if (buffer.length > 4_100_000) throw new Error("Language server frame exceeded size limit.");
         while (true) {
           const end = buffer.indexOf("\r\n\r\n");
           if (end < 0) break;
@@ -125,6 +132,17 @@ export class LanguageServer {
       version = (old ?? 0) + 1;
     this.versions.set(uri, version);
     const result = new Promise<Diagnostic[]>((resolve, reject) => {
+      let latest: Diagnostic[] | undefined, settle: ReturnType<typeof setTimeout> | undefined;
+      const cleanup = () => {
+        clearTimeout(timer);
+        if (settle) clearTimeout(settle);
+        this.listeners.delete(listener);
+        this.diagnosticClosers.delete(closed);
+      };
+      const closed = () => {
+        cleanup();
+        reject(new Error("Language server closed while awaiting diagnostics."));
+      };
       const normalize = (value: string) => {
         const path = fileURLToPath(value);
         return process.platform === "win32" ? path.toLowerCase() : path;
@@ -134,16 +152,27 @@ export class LanguageServer {
           normalize(params.uri) === normalize(uri) &&
           (params.version === undefined || params.version === version)
         ) {
-          clearTimeout(timer);
-          this.listeners.delete(listener);
-          resolve(params.diagnostics ?? []);
+          latest = params.diagnostics ?? [];
+          if (settle) clearTimeout(settle);
+          // Push diagnostics can arrive in syntax and semantic phases. An initial empty
+          // report is provisional; allow the server time to publish semantic results.
+          settle = setTimeout(
+            () => {
+              cleanup();
+              resolve(latest ?? []);
+            },
+            latest?.length ? 250 : 1000,
+          );
         }
       };
       const timer = setTimeout(() => {
-        this.listeners.delete(listener);
-        reject(new Error("Language server did not publish diagnostics before timeout."));
+        cleanup();
+        latest === undefined
+          ? reject(new Error("Language server did not publish diagnostics before timeout."))
+          : resolve(latest);
       }, timeout);
       this.listeners.add(listener);
+      this.diagnosticClosers.add(closed);
     });
     if (old === undefined)
       this.notify("textDocument/didOpen", { textDocument: { uri, languageId, version, text } });
@@ -153,8 +182,9 @@ export class LanguageServer {
     return result;
   }
   async close() {
-    if (!this.child) return;
     this.closed = true;
+    for (const close of [...this.diagnosticClosers]) close();
+    if (!this.child) return;
     if (process.platform === "win32") {
       await terminateTree(this.child);
       await this.child.exited;

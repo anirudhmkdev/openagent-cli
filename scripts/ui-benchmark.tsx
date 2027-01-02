@@ -20,12 +20,13 @@ try {
     await ui.flush();
     times.push(performance.now() - start);
     if (i % 10 === 0) {
-      await ui.mockInput.pressKey("PAGE_UP");
+      await ui.mockInput.pressKey("\u001b[5~");
       await ui.flush();
     }
   }
   const frame = ui.captureCharFrame();
-  if (!frame.includes("xxxxxxxxxx")) throw new Error("Input was lost while streaming.");
+  if (!frame.includes("x".repeat(100)) || frame.includes("PAGE_UP"))
+    throw new Error("Input was changed while streaming or scrolling.");
   await Bun.write(".qa/ui-wide.txt", frame);
   ui.resize(45, 20);
   await ui.flush();

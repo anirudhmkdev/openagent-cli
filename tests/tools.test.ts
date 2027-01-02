@@ -138,7 +138,12 @@ test("configured after-edit hook runs only after explicit permission and sees ac
 
 test("file edit tool returns real language-server diagnostics to the model", async () => {
   const root = await mkdtemp(join(tmpdir(), "oa-diagnostic-tool-"));
-  const agent = new Agent({ root, policy: new Policy("build", "auto"), emit: () => {}, persist: false });
+  const agent = new Agent({
+    root,
+    policy: new Policy("build", "prompt", async () => "once"),
+    emit: () => {},
+    persist: false,
+  });
   const runtime = new Runtime(agent, "host"),
     signal = new AbortController().signal;
   try {
@@ -166,3 +171,70 @@ test("file edit tool returns real language-server diagnostics to the model", asy
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }, 30000);
+
+test("patch cancellation stops between files without touching later targets", async () => {
+  const root = await mkdtemp(join(tmpdir(), "oa-patch-cancel-"));
+  try {
+    await Bun.write(join(root, "first.txt"), "old\n");
+    await Bun.write(join(root, "second.txt"), "old\n");
+    const controller = new AbortController();
+    let validations = 0;
+    const tools = createTools({
+      workspace: new Workspace(root),
+      policy: new Policy("build", "auto"),
+      emit: () => {},
+      signal: controller.signal,
+      ask: async () => "",
+      onChange: async () => {
+        validations++;
+        if (validations === 1) controller.abort();
+      },
+    });
+    await expect(
+      tools.patch!.execute!(
+        {
+          diff: [
+            "--- a/first.txt",
+            "+++ b/first.txt",
+            "@@ -1 +1 @@",
+            "-old",
+            "+changed",
+            "--- a/second.txt",
+            "+++ b/second.txt",
+            "@@ -1 +1 @@",
+            "-old",
+            "+changed",
+          ].join("\n"),
+        },
+        {} as any,
+      ),
+    ).rejects.toThrow();
+    expect(await Bun.file(join(root, "first.txt")).text()).toBe("changed\n");
+    expect(await Bun.file(join(root, "second.txt")).text()).toBe("old\n");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a validation failure reports the completed edit instead of a failed mutation", async () => {
+  const root = await mkdtemp(join(tmpdir(), "oa-validation-"));
+  try {
+    const workspace = new Workspace(root),
+      tools = createTools({
+        workspace,
+        policy: new Policy("build", "auto"),
+        emit: () => {},
+        signal: new AbortController().signal,
+        ask: async () => "",
+        onChange: async () => {
+          throw new Error("validator unavailable");
+        },
+      });
+    const result: any = await tools.write!.execute!({ path: "done.txt", content: "changed" }, {} as any);
+    expect(await workspace.read("done.txt")).toBe("changed");
+    expect(result.diff).toContain("+changed");
+    expect(result.validation.error).toContain("validator unavailable");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

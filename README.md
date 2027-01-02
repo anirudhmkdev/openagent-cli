@@ -1,5 +1,7 @@
 # OpenAgent
 
+**Development build.** Use trusted repositories. The [independent review](docs/REVIEW.md) identified security and recovery defects in an earlier revision. The branch includes fixes and regression tests, with a follow-up review pending.
+
 A Bun and TypeScript terminal coding agent with OpenTUI Solid, Vercel AI SDK, explicit permissions, and project-bound sessions.
 
 Version 0.3.0 adds code search and change impact analysis, automatic context selection, reviewable memory suggestions, regression-driven debugging, read-only Git review and a 100-task evaluation suite.
@@ -50,6 +52,12 @@ If your global Bun is older than 1.5, the project includes a development runtime
 
 ## Connect a model
 
+In the terminal, type `/connect` and search by provider name or ID. Choose a provider and enter the API key in the masked prompt. ChatGPT and GitHub Copilot use device sign-in. Select a saved provider to reuse, replace, or remove its credential. You can also type `/connect PROVIDER` for direct entry or `/disconnect PROVIDER` to remove a saved credential after confirmation.
+
+OpenAgent verifies the write by reading the credential back from the OS store. User settings record provider IDs and recent models. On a fresh interactive launch, OpenAgent checks the store before choosing a remembered provider. Explicit provider selection, a resumed session's provider, and `OPENAGENT_PROVIDER` take precedence in that order. Use `/models` to select a model. For catalogue providers, OpenAgent can select a tool-capable model on the first task.
+
+The CLI also supports direct login.
+
 ```sh
 openagent login openai
 openagent models openai
@@ -84,36 +92,51 @@ openagent logout PROVIDER
 
 Device authorization is implemented, including token storage and ChatGPT refresh. You must supply an **authorized OAuth client registration** with `OPENAGENT_CHATGPT_CLIENT_ID` or `OPENAGENT_GITHUB_CLIENT_ID`; then approve the code in your browser using an entitled account. OpenAgent does not silently reuse another application's OAuth identity. GitHub Copilot additionally requires an app/token authorized for Copilot's entitlement exchange. An existing authorized token can be supplied through `COPILOT_GITHUB_TOKEN`. There is no Claude subscription sign-in.
 
-These account flows have protocol tests but **have not been validated with real accounts in this session**. See [the verification report](docs/VERIFICATION.md) before relying on provider coverage.
+Protocol tests cover both account flows. Live account validation remains pending. See the [verification report](docs/VERIFICATION.md) for provider coverage.
 
 ## Use
 
 Type a task, such as “Find the failing test, fix its cause, and rerun the checks.” The agent streams text, tool calls/results, shell output, diffs, and its plan. Read-only calls can run concurrently; file mutations and commands are queued. Tool errors return to the model for correction. A task is bounded to 80 model steps; subagents to 12 steps and two nesting levels.
 
-Enter sends, Alt+Enter or Shift+Enter adds a line, Tab completes slash commands and file mentions, Ctrl+P opens commands, Page Up/Down scrolls, Ctrl+L clears the view, and Escape interrupts. Ctrl+C interrupts active work or exits when idle. Permission dialogs accept 1 = once, 2 = always for that exact action in this session, and 3 = deny; arrows, Enter and mouse selection work too. The sidebar hides below 95 columns.
+Type `/` in an empty composer or press Ctrl+P to open the command palette. Filter by command, alias, category, or description. Use ↑/↓, Page Up/Down, or Home/End to navigate, Enter to run, and Esc to dismiss. Tab completes a slash command or file mention.
+
+Enter sends a prompt. Alt+Enter or Shift+Enter adds a line. While a task runs, the spinner shows **Esc interrupt**. Additional prompts queue in order. Ctrl+Alt+Q clears the queue. Ctrl+C copies selected text, interrupts active work, or exits when idle. Ctrl+L clears the view.
+
+Permission dialogs default to denial. Use Page Up/Down to read long previews before approving. Press 1 for once, 2 for the same action in this session, or 3 to deny. Arrows, Enter, and mouse selection also work.
+
+The conversation header shows open tabs, **+** for a new session, and the current status. Closing a tab keeps its saved history available through `/sessions`. Closing the last tab returns home. After the first successful interactive reply, OpenAgent requests a short title from the selected model using the first prompt. This extra request can incur provider charges. If title generation fails, OpenAgent uses a shortened prompt. Use `/rename` to set a title manually.
+
+User messages have a colored left edge. While a reply is pending, **Thinking…** appears in the conversation and **Esc** interrupts processing. When the provider supplies reasoning text, expand the thought above the reply to read it. Timing appears when available. The reply footer shows the mode, generating model, elapsed time and output tokens per second when available. Local sessions retain these details across resume and fork. Portable exports omit reasoning text.
+
+At 95 columns or wider, the sidebar extends beside the composer. It shows the session title, context, usage, plan and changed files, with the project path and current branch at the bottom. Expand **MCP** to see configured servers and their connection states. Toggle the sidebar in `/settings`.
 
 Mention `@src/main.ts` or `@"path with spaces.ts"` to attach file contents. Repository files, project instructions, and fetched text remain subject to tool policy.
 
 | Command | Action |
 | --- | --- |
+| `/connect`, `/disconnect [provider]` | Manage saved provider credentials |
 | `/plan`, `/build` | Switch mode; Plan denies file mutations, shell and extensions |
 | `/models`, `/model provider/model-id` | Switch model without discarding messages |
-| `/sessions`, `/resume ID`, `/new` | Resume a project session or start a new one |
+| `/sessions`, `/resume ID`, `/new` | Browse, search, resume, or start a project session |
+| `/rename title`, `/fork [index]`, `/export [json\|markdown]`, `/import file` | Manage session history and portable transcripts |
 | `/remember TEXT`, `/memory`, `/forget ID` | Save, list or delete project notes |
 | `/report` | Show the last task's check results and file edits |
 | `/delete-session [ID]` | Delete saved history after confirmation |
-| `/checkpoint [label]`, `/checkpoints`, `/undo` | Create/select/restore file-tool checkpoints |
+| `/checkpoint [label]`, `/checkpoints`, `/undo`, `/redo` | Create, restore, or reapply file-tool changes |
+| `/find text`, `/timeline`, `/copy`, `/clear` | Search, navigate, copy the latest reply, or clear the view |
+| `/stash [prompt]`, `/settings` | Temporarily store or restore a prompt and change interface preferences |
 | `/map` | Compact source symbol/import map |
-| `/impact NAME`, `/search QUERY` | Inspect affected files and tests or find relevant source excerpts |
+| `/impact NAME`, `/code-search QUERY` | Inspect affected files and tests or find relevant source excerpts |
 | `/context [QUERY]` | Inspect the last retrieval or preview a query |
 | `/memory review`, `/memory approve ID`, `/memory reject ID` | Decide which suggested notes to keep |
 | `/debug PROBLEM` | Run project checks, reproduce a failure, repair and verify |
 | `/review [--staged or --base REF]` | Request a read-only review of Git changes |
 | `/compact` | Summarize older complete exchanges with the selected model |
 | `/skills`, `/agents` | List discovered extensions |
-| `/usage`, `/refresh`, `/help`, `/exit` | Usage, catalogue refresh, help, exit |
+| `/usage`, `/status`, `/reload` | Inspect usage and integrations or close integrations and clear grants |
+| `/refresh`, `/help`, `/exit` | Refresh the catalogue, show help, or exit |
 
-Automatic context compaction starts near 80% of the advertised context limit using a conservative text-length token estimate. Reported provider token counts are actual SDK usage when supplied. Dollar costs are estimates using catalogue rates; unknown rates are labeled unpriced. Cached/reasoning/provider-specific billing may differ.
+The sidebar and status bar use the latest step's reported input plus output tokens. Context usage divides that total by the model's context limit. Cache usage divides the step's cached input by its total input. Each percentage appears when its inputs are available. Session totals include earlier steps, with cache reads, cache writes, and reasoning shown separately when reported. When step counts are unavailable, the detailed view labels its text-length estimate. Automatic compaction uses that estimate near 80% of the advertised limit. Dollar estimates use catalogue rates and can differ from provider billing.
 
 ### Headless
 
@@ -122,6 +145,7 @@ openagent -p "Explain the repository" --plan --provider openai --model MODEL_ID
 openagent -p "Fix the tests" --allow --sandbox host --provider openai --model MODEL_ID
 openagent -p "Review this file" --plan --json --provider ollama --model MODEL_ID
 openagent --resume SESSION_ID
+openagent --continue
 ```
 
 Without `--allow`, headless mutations fail closed. `--allow` authorizes tool actions for that invocation. `--json` emits newline-delimited events to stdout; diagnostics go to stderr. Exit status is nonzero on task failure. Do not wrap untrusted external requests in an unrestricted `--allow --sandbox host` service.
@@ -220,7 +244,7 @@ Checkpoints persist file-tool before/after text with the session. Restore checks
 
 Project `AGENTS.md` is included on each task. Place skills in `.agents/skills/NAME/SKILL.md` or `.openagent/skills/NAME/SKILL.md`. Use Markdown front matter with `name` and `description`; the `skill` tool reads the body on demand. Custom agents live in `.openagent/agents/NAME.md` with `name`, `description`, optional `mode: build` (default `plan`), and a prompt body. Build agents inherit the parent's permissions and share its mutation queue and checkpoints.
 
-Copy [the example configuration](openagent.example.json) to `.openagent/config.json`, or pass `--config PATH`. Executable integrations require permission to trust their configuration, then normal per-action permissions. Restart to reload configuration. Nothing starts when unconfigured.
+Copy [the example configuration](openagent.example.json) to `.openagent/config.json`, or pass `--config PATH`. Executable integrations require configuration approval followed by per-action permissions. MCP stdio and LSP processes run on the host. Headless auto-approval also requires `OPENAGENT_TRUST_HOST_EXTENSIONS=1` for MCP or LSP. Use `/reload` to close integrations and clear grants before the next task.
 
 ```json
 {
@@ -234,7 +258,7 @@ Copy [the example configuration](openagent.example.json) to `.openagent/config.j
 
 `lsp: true` selects the optional TypeScript language server and its compatible TypeScript 6 tsserver, while the application builds/typechecks with TypeScript 7. Custom LSP entries support `command`, `extensions`, `languageId`, and `initializationOptions`. Diagnostics publish after file-tool edits; the model also has a `diagnostics` tool. MCP supports stdio and Streamable HTTP; every remote tool requires permission. MCP environment entries map child variable names to **existing environment variable names**, not literal secrets. Hooks support `beforeTask`, `afterTask`, and `afterEdit`, run in the selected command sandbox, and stop on failure.
 
-Sessions default to `~/.local/share/openagent/sessions`; Models.dev cache to `~/.cache/openagent`. Override with `OPENAGENT_DATA_DIR` and `OPENAGENT_CACHE_DIR`. No telemetry is sent.
+Sessions default to `~/.local/share/openagent/sessions`, settings to `~/.local/share/openagent/settings.json`, and the Models.dev cache to `~/.cache/openagent`. Setting `OPENAGENT_DATA_DIR` puts sessions and settings in that directory. Use `OPENAGENT_CACHE_DIR` to override the cache location. No telemetry is sent.
 
 ## Development and evidence
 
@@ -249,10 +273,12 @@ bun run bench:retrieval
 bun run evaluate --list
 bun run evaluate --validate
 node scripts/pty-existing-terminal.mjs
+node scripts/terminal-workflow.mjs
+node scripts/tui-auth-smoke.mjs
 ```
 
 The 100 small tasks cover fixes, features, refactors, debugging, review, test writing and code comprehension. Validation checks the grading controls without a model. Python tasks need Python 3 and bubblewrap on Linux or in the configured WSL distribution. To measure a model, run `bun run evaluate --live --id bug-page_count --provider ollama --model MODEL_ID`. Omit `--id` to run the whole set. Live runs use the selected provider and may incur charges. See [verification](docs/VERIFICATION.md) for the v0.2.0 comparison and scoring limits.
 
 On restricted Windows runners, junction/process integration tests need normal local filesystem/process access. WSL isolation checks are opt-in with `OPENAGENT_TEST_WSL=1`; they target the test fixture in the Ubuntu distribution. `OPENAGENT_PROFILE=1` prints diagnostic startup milestones. The source TUI tests use OpenTUI's own renderer and input/mouse drivers.
 
-Read [docs/VERIFICATION.md](docs/VERIFICATION.md) for measured performance, what was actually exercised, provider/account gaps, platform limits and the final review. This is a locally verified implementation, not a claim of universal production certification.
+The two terminal scripts use Windows ConPTY and local model fixtures. The credential test also requires access to Windows Credential Manager. See the [verification report](docs/VERIFICATION.md) for the latest results and the [review ledger](docs/REVIEW.md) for remaining checks.

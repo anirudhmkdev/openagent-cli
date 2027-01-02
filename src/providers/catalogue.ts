@@ -12,6 +12,7 @@ export type ModelInfo = {
   tools?: boolean;
   status?: string;
   releaseDate?: string;
+  route?: { npm?: string; api?: string; shape?: string };
 };
 export type ProviderInfo = {
   id: string;
@@ -122,6 +123,14 @@ export class Catalogue {
           tools: m.tool_call === true,
           status: m.status,
           releaseDate: m.release_date,
+          route:
+            m.provider && typeof m.provider === "object"
+              ? {
+                  npm: typeof m.provider.npm === "string" ? m.provider.npm : undefined,
+                  api: typeof m.provider.api === "string" ? m.provider.api : undefined,
+                  shape: typeof m.provider.shape === "string" ? m.provider.shape : undefined,
+                }
+              : undefined,
         });
       }
     return result.sort((a, b) => a.provider.localeCompare(b.provider) || a.name.localeCompare(b.name));

@@ -1,6 +1,7 @@
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import type { LanguageModel } from "ai";
+import { validateProviderOptions as validateOptions } from "../core/config";
 import { registerSecret } from "../core/events";
 import type { Catalogue, ModelInfo } from "./catalogue";
 import type { Credential } from "./credentials";
@@ -17,26 +18,14 @@ export type Selection = {
   factory?: string;
 };
 export type ResolvedModel = { model: LanguageModel; info?: ModelInfo; provider: string };
-function validateOptions(value: unknown): void {
-  if (!value || typeof value !== "object") return;
-  for (const [name, child] of Object.entries(value)) {
-    if (
-      /^(?:api[-_]?key|access[-_]?key[-_]?id|secret[-_]?access[-_]?key|authorization|password|token|access[-_]?token|refresh[-_]?token|credentials|secret)$/i.test(
-        name,
-      )
-    )
-      throw new Error(
-        "Use secure login or provider environment variables; credentials cannot be supplied in provider options.",
-      );
-    validateOptions(child);
-  }
-}
 const factoryNames: Record<string, string> = {
   "@ai-sdk/openai": "createOpenAI",
   "@ai-sdk/openai-compatible": "createOpenAICompatible",
   "@ai-sdk/anthropic": "createAnthropic",
   "@ai-sdk/google": "createGoogleGenerativeAI",
   "@ai-sdk/amazon-bedrock": "createAmazonBedrock",
+  "@ai-sdk/amazon-bedrock/mantle": "createBedrockMantle",
+  "@ai-sdk/alibaba": "createAlibaba",
   "@ai-sdk/google-vertex": "createVertex",
   "@ai-sdk/google-vertex/anthropic": "createVertexAnthropic",
   "@ai-sdk/azure": "createAzure",
@@ -52,17 +41,26 @@ const factoryNames: Record<string, string> = {
   "@openrouter/ai-sdk-provider": "createOpenRouter",
   "watsonx-ai-provider": "createWatsonx",
 };
-export async function loadAdapter(npm: string, factory?: string): Promise<(options: any) => any> {
+export async function loadAdapter(
+  npm: string,
+  factory?: string,
+  projectRoot = process.cwd(),
+): Promise<(options: any) => any> {
   // Only package specifiers: never fetch/evaluate a URL or a catalogue-supplied file path.
-  if (!/^(?:@[a-z0-9._-]+\/)?[a-z0-9._-]+(?:\/[a-z0-9._-]+)?$/i.test(npm))
+  if (!/^(?:@[a-z0-9_-][a-z0-9._-]*\/)?[a-z0-9_-][a-z0-9._-]*(?:\/[a-z0-9_-][a-z0-9._-]*)?$/i.test(npm))
     throw new Error(`Invalid adapter package: ${npm}`);
-  let module: any;
+  let resolved: string;
   try {
-    module = await import(npm);
-  } catch {
+    resolved = createRequire(import.meta.url).resolve(npm);
+  } catch (error: any) {
+    if (error.code !== "MODULE_NOT_FOUND") throw error;
+    if (process.env.OPENAGENT_TRUST_PROJECT_ADAPTERS !== "1")
+      throw new Error(
+        `Adapter ${npm} is unavailable in the OpenAgent installation. Project adapter loading requires explicit OPENAGENT_TRUST_PROJECT_ADAPTERS=1 after reviewing its code.`,
+      );
     try {
-      const require = createRequire(join(process.cwd(), "package.json"));
-      module = await import(require.resolve(npm));
+      const require = createRequire(join(projectRoot, "package.json"));
+      resolved = require.resolve(npm);
     } catch {
       throw new Error(
         `Adapter ${npm} is not installed. Install its current AI SDK-compatible version in your project with bun add ${npm
@@ -72,6 +70,8 @@ export async function loadAdapter(npm: string, factory?: string): Promise<(optio
       );
     }
   }
+  // A package that resolved but threw during import must never select a different implementation.
+  const module: any = await import(resolved);
   const name = factory ?? factoryNames[npm];
   if (name && typeof module[name] === "function") return module[name];
   const factories = Object.entries(module).filter(
@@ -108,10 +108,16 @@ export async function resolveModel(
     throw new Error(`${info.name} does not advertise tool calling; choose a coding-capable model.`);
   const envNames = meta?.env ?? [`${provider.toUpperCase().replaceAll("-", "_")}_API_KEY`];
   if (selection.baseURL) validateBaseURL(selection.baseURL);
-  const adapterName = selection.adapter ?? meta?.npm;
-  const cloud = adapterName === "@ai-sdk/amazon-bedrock" || adapterName?.startsWith("@ai-sdk/google-vertex");
+  const adapterName = selection.adapter ?? info?.route?.npm ?? meta?.npm;
+  const cloud =
+    adapterName?.startsWith("@ai-sdk/amazon-bedrock") || adapterName?.startsWith("@ai-sdk/google-vertex");
   let key = provider === "chatgpt" ? undefined : (selection.apiKey ?? process.env.OPENAGENT_API_KEY);
-  for (const env of envNames.filter((name) => /(?:API_KEY|AUTH_TOKEN|GITHUB_TOKEN|BEARER_TOKEN)$/.test(name)))
+  for (const env of envNames.filter(
+    (name) =>
+      /(?:^|_)(?:API_KEY|APIKEY|KEY|TOKEN|PAT|SECRET|SECRET_ACCESS_KEY|ACCESS_KEY_ID|ACCESS_KEY|PASSWORD|BEARER_TOKEN)$/i.test(
+        name,
+      ) && !/^(?:GOOGLE_APPLICATION_CREDENTIALS)$/.test(name),
+  ))
     if (provider !== "chatgpt" && !key && process.env[env]) key = process.env[env];
   let saved: Credential | null = null;
   if (!key) {
@@ -122,9 +128,10 @@ export async function resolveModel(
     }
   }
   if (!key && saved?.type === "api") key = saved.key;
-  let baseURL = selection.baseURL ?? meta?.api;
+  let baseURL = selection.baseURL ?? info?.route?.api ?? meta?.api;
   let npm =
     selection.adapter ??
+    info?.route?.npm ??
     meta?.npm ??
     { openai: "@ai-sdk/openai", anthropic: "@ai-sdk/anthropic", google: "@ai-sdk/google" }[
       provider as "openai"
@@ -160,7 +167,7 @@ export async function resolveModel(
     const token = await copilotToken(github);
     key = token.key;
     baseURL = token.baseURL;
-    npm = "@ai-sdk/openai-compatible";
+    npm = selection.adapter ?? info?.route?.npm ?? "@ai-sdk/openai-compatible";
     options.headers = {
       "User-Agent": "OpenAgent/0.3.0",
       "X-Initiator": "user",
@@ -179,6 +186,17 @@ export async function resolveModel(
   } else if (selection.baseURL && !selection.adapter) npm = "@ai-sdk/openai-compatible";
   if (npm === "@ai-sdk/openai-compatible" && !baseURL)
     throw new Error(`Provider ${provider} needs a --base-url.`);
+  if (baseURL)
+    baseURL = baseURL.replace(/\$\{([A-Z_][A-Z0-9_]*)\}/g, (_match, name) => {
+      const value = process.env[name];
+      if (!value)
+        throw new Error(`Provider ${provider} requires environment setting ${name} for its endpoint.`);
+      if (!/^[a-zA-Z0-9._-]+$/.test(value))
+        throw new Error(
+          `Provider endpoint setting ${name} must contain only letters, digits, dots, hyphens or underscores.`,
+        );
+      return value;
+    });
   if (baseURL) validateBaseURL(baseURL);
   if (key) registerSecret(key);
   // Native cloud SDKs own their established environment/identity credential chain.
@@ -192,8 +210,12 @@ export async function resolveModel(
   if (npm === "@ai-sdk/azure") {
     options.resourceName ??= process.env.AZURE_RESOURCE_NAME;
     options.apiVersion ??= process.env.AZURE_API_VERSION;
+    if (!baseURL && !options.resourceName)
+      throw new Error(
+        "Azure requires AZURE_RESOURCE_NAME, provider-options.resourceName, or an explicit base URL.",
+      );
   }
-  if (npm === "@ai-sdk/amazon-bedrock")
+  if (npm.startsWith("@ai-sdk/amazon-bedrock"))
     options.region ??= process.env.AWS_REGION ?? process.env.AWS_DEFAULT_REGION;
   if (npm.startsWith("@ai-sdk/google-vertex")) {
     options.project ??= process.env.GOOGLE_VERTEX_PROJECT ?? process.env.GOOGLE_CLOUD_PROJECT;
@@ -225,11 +247,24 @@ export async function resolveModel(
       if (error.message?.includes("does not advertise")) throw error;
     }
   }
+  const shape = info?.route?.shape;
+  if (shape && !["responses", "completions"].includes(shape))
+    throw new Error(
+      `Model protocol ${shape} is not supported by this coding route; configure a supported adapter/model.`,
+    );
+  if (shape === "responses" && typeof native.responses !== "function")
+    throw new Error(
+      `Adapter ${npm} does not expose the required Responses API. Select a compatible adapter or another model.`,
+    );
   const model =
-    typeof native.languageModel === "function"
-      ? native.languageModel(id)
-      : typeof native.chatModel === "function"
-        ? native.chatModel(id)
-        : native(id);
+    shape === "responses"
+      ? native.responses(id)
+      : shape === "completions" && typeof native.chat === "function"
+        ? native.chat(id)
+        : typeof native.languageModel === "function"
+          ? native.languageModel(id)
+          : typeof native.chatModel === "function"
+            ? native.chatModel(id)
+            : native(id);
   return { model, info, provider };
 }
