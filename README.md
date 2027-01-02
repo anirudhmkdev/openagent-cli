@@ -4,7 +4,7 @@
 
 A Bun and TypeScript terminal coding agent with OpenTUI Solid, Vercel AI SDK, explicit permissions, and project-bound sessions.
 
-Version 0.3.0 adds code search and change impact analysis, automatic context selection, reviewable memory suggestions, regression-driven debugging, read-only Git review and a 100-task evaluation suite.
+Version 0.4.0 adds GitHub issue and draft PR workflows, resumable task checkpoints, affected workspace checks, review patch previews and a paired SWE-bench evaluation. Version 0.3.0 adds code search and change impact analysis, automatic context selection, reviewable memory suggestions, regression-driven debugging, read-only Git review and a 100-task evaluation suite.
 
 ## Install and run
 
@@ -221,6 +221,40 @@ openagent report SESSION_ID --json
 
 Read the final `report` event before `done`. It records the session, branch, file-tool paths, commands, exit codes, output excerpts, repairs and elapsed time. The latest report is saved with the session. Only a successful final check sequence earns `verified`. Other outcomes are `no-changes`, `unverified`, `failed`, `blocked` and `interrupted`. A passing check only establishes what that check covers. External shell or extension edits are not inventoried as file-tool changes.
 
+### Work from a GitHub issue
+
+```sh
+openagent issue https://github.com/OWNER/REPO/issues/123 --plan
+openagent issue https://github.com/OWNER/REPO/issues/123 --allow --affected
+openagent task-status SESSION_ID
+openagent resume-task SESSION_ID --allow
+openagent checks
+openagent checks --full
+```
+
+Start on a feature branch. Issue contents are passed to the selected model as untrusted data. The GitHub API uses `GH_TOKEN` or `GITHUB_TOKEN` when present. The task report includes a session ID. Use `task-status` to inspect the original task, saved plan, observed actions, verification and Git drift. If the process died before saving a final checkpoint or the worktree changed, inspect the files first and use `--accept-drift` to proceed. Branch guards still apply.
+
+Use `--affected` for JavaScript and TypeScript package workspaces with explicit directory or one-level wildcard patterns. The planner follows relative imports and declared workspace dependents. Root-level changes, configuration or deleted files, skipped sources, shell or extension writes, and missing package tests use the full verification path. Explicit project verification commands take precedence. Use `--full` to run full checks.
+
+After reviewing, committing and pushing your feature branch, prepare a draft.
+
+```sh
+openagent draft-pr https://github.com/OWNER/REPO/issues/123 --base main --resume SESSION_ID
+openagent draft-pr https://github.com/OWNER/REPO/issues/123 --base main --resume SESSION_ID --publish CONFIRMATION
+```
+
+The first call prints the draft contents and a confirmation hash. The second publishes only if the hash matches, the GitHub issue repository matches origin, and GitHub's branch tip matches your local commit. The base needs a local origin tracking ref. The selected task report is included as historical evidence. A GitHub token with pull request write access is required to publish.
+
+### Apply a review finding
+
+```sh
+openagent review --json
+openagent review-fix --finding src/cart.ts:42 --json > preview.json
+openagent apply-review preview.json --allow --json
+```
+
+Review-fix asks the reviewer about the selected file and line and produces a single exact replacement and preview diff. Inspect the preview before approving. Apply rejects stale file contents and protected branches, and runs the configured verification commands. A failing check leaves the approved edit available for inspection. Keep the preview outside tracked source files.
+
 ### Branch protection
 
 Start on a feature branch. Sessions remember the branch where they first run, including across resumes. OpenAgent checks before mutations and blocks writes, commands and undo on `main`, `master`, detached HEAD or a branch different from the session's. Switch back or use `/new` after changing branches. Direct branch-changing and push commands are reserved for the user. This local guard does not change GitHub settings, install Git hooks or constrain arbitrary scripts run outside isolation. Non-Git folders are supported without branch protection.
@@ -261,6 +295,9 @@ Copy [the example configuration](openagent.example.json) to `.openagent/config.j
 Sessions default to `~/.local/share/openagent/sessions`, settings to `~/.local/share/openagent/settings.json`, and the Models.dev cache to `~/.cache/openagent`. Setting `OPENAGENT_DATA_DIR` puts sessions and settings in that directory. Use `OPENAGENT_CACHE_DIR` to override the cache location. No telemetry is sent.
 
 ## Development and evidence
+
+The real-repository benchmark has 20 pinned Astropy, Sphinx and SymPy issues. List cases with `bun run bench:swe --list`. See [the SWE-bench runbook](docs/SWE-BENCH.md) for paired prediction generation, hidden test grading and metrics.
+
 
 ```sh
 bun run dev

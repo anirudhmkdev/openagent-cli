@@ -49,12 +49,7 @@ async function cli(root: string, baseURL: string, ...args: string[]) {
       process.execPath,
       "--no-env-file",
       resolve("src/cli.ts"),
-      "--provider",
-      "compatible",
-      "--base-url",
-      baseURL,
-      "--model",
-      "fixture",
+      ...(baseURL ? ["--provider", "compatible", "--base-url", baseURL, "--model", "fixture"] : []),
       "--json",
       ...args,
     ],
@@ -208,3 +203,163 @@ test("review separates staged, base, working tree and untracked changes without 
   await expect(review(bad.model, staged.files)).rejects.toThrow("outside");
   await expect(review(bad.model, staged.files)).rejects.toThrow("invalid");
 }, 25000);
+
+test("review fix preview leaves the checkout unchanged and approved edit passes real checks", async () => {
+  const root = await temp(),
+    ws = new Workspace(root);
+  git(root, "init", "-b", "feature");
+  await ws.write("price.ts", "export const price = 40;\n");
+  await ws.write("bun.lock", "{}");
+  await ws.write("check.ts", 'import { price } from "./price"; if (price !== 42) process.exit(1);');
+  await ws.write("package.json", JSON.stringify({ scripts: { test: "bun check.ts" } }));
+  git(root, "add", ".");
+  git(root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "fixture");
+  await ws.write("price.ts", "export const price = 41;\n");
+  const finding = {
+    path: "price.ts",
+    line: 1,
+    severity: "medium",
+    explanation: "Incorrect price.",
+    suggestion: "Use 42.",
+  };
+  const { baseURL } = endpoint([
+    JSON.stringify([finding]),
+    JSON.stringify({ before: "export const price = 41;", after: "export const price = 42;" }),
+  ]);
+  const [preview] = await cli(root, baseURL, "review-fix", "--finding", "price.ts:1");
+  expect(preview.diff).toContain("+export const price = 42;");
+  expect(await ws.read("price.ts")).toContain("41");
+  const planPath = join(root, ".openagent", "preview.json");
+  await Bun.write(planPath, JSON.stringify(preview));
+  const [report] = await cli(root, baseURL, "apply-review", planPath, "--allow", "--sandbox", "host");
+  expect(report.status).toBe("verified");
+  expect(report.checks[0].exitCode).toBe(0);
+  expect(await ws.read("price.ts")).toContain("42");
+  const { applyFix } = await import("../src/review/fix");
+  await expect(applyFix(ws, preview.plan)).rejects.toThrow("file changed");
+}, 30000);
+
+test("affected workspace checks include declared dependents and fall back for root config", async () => {
+  const root = await temp(),
+    ws = new Workspace(root);
+  const { affectedChecks } = await import("../src/workflows/affected");
+  await ws.write(
+    "package.json",
+    JSON.stringify({ workspaces: ["packages/*"], scripts: { test: "echo root" } }),
+  );
+  await ws.write("bun.lock", "{}");
+  await ws.write(
+    "packages/core/package.json",
+    JSON.stringify({ name: "core", scripts: { test: "echo core" } }),
+  );
+  await ws.write(
+    "packages/web/package.json",
+    JSON.stringify({ name: "web", dependencies: { core: "workspace:*" }, scripts: { test: "echo web" } }),
+  );
+  await ws.write(
+    "packages/other/package.json",
+    JSON.stringify({ name: "other", scripts: { test: "echo other" } }),
+  );
+  await ws.write("packages/core/index.ts", "export const example = 1;");
+  await ws.write("packages/web/index.ts", "export const web = true;");
+  const plan = await affectedChecks(ws, ["packages/core/index.ts"]);
+  expect(plan.scope).toBe("affected");
+  expect(plan.packages).toEqual(["core", "web"]);
+  expect(plan.commands).toEqual(["bun --filter core test", "bun --filter web test"]);
+  expect((await affectedChecks(ws, ["package.json"])).commands).toEqual(["bun run test"]);
+  expect((await affectedChecks(ws, ["packages/core/index.ts"], true)).scope).toBe("full");
+  git(root, "init", "-b", "feature");
+  git(root, "add", ".");
+  git(root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "fixture");
+  const { baseURL } = endpoint([write("packages/core/index.ts", "export const example = 2;"), "Done."]);
+  const events = await cli(
+    root,
+    baseURL,
+    "run",
+    "Update the example",
+    "--allow",
+    "--affected",
+    "--sandbox",
+    "host",
+  );
+  const report = events.findLast((event: any) => event.type === "report").report;
+  expect(report.status).toBe("verified");
+  expect(report.verificationScope.packages).toEqual(["core", "web"]);
+  expect(report.checks.map((check: any) => check.command)).toEqual(plan.commands);
+}, 20000);
+
+test("saved recovery reports drift and resumes with the prior task and observations", async () => {
+  const root = await temp(),
+    ws = new Workspace(root);
+  git(root, "init", "-b", "feature");
+  await ws.write("price.ts", "export const price = 40;");
+  git(root, "add", ".");
+  git(root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "fixture");
+  const { baseURL, requests } = endpoint([write("price.ts", "export const price = 41;"), "Ready to resume."]);
+  const { SessionStore, newSession } = await import("../src/core/session");
+  const store = new SessionStore(join(root, ".openagent", "sessions"));
+  const session = newSession(root);
+  const { snapshot } = await import("../src/workflows/git");
+  session.recovery = {
+    task: "Fix the price calculation",
+    state: "interrupted",
+    checkpoint: await snapshot(ws),
+  };
+  session.branch = "feature";
+  session.selection = { provider: "compatible", model: "fixture", baseURL };
+  await store.save(session);
+  const [before] = await cli(root, baseURL, "task-status", session.id);
+  expect(before.drift).toBe(false);
+  await ws.write("price.ts", "export const price = 42;");
+  const [after] = await cli(root, baseURL, "task-status", session.id);
+  expect(after.drift).toBe(true);
+  await expect(cli(root, baseURL, "resume-task", session.id)).rejects.toThrow("Workspace drift");
+  expect(requests).toHaveLength(0);
+  await cli(root, "", "resume-task", session.id, "--accept-drift", "--allow");
+  expect(JSON.stringify(requests[0])).toContain("Fix the price calculation");
+  const [finished] = await cli(root, baseURL, "task-status", session.id);
+  expect(finished.state).toBe("complete");
+  expect(finished.drift).toBe(false);
+}, 30000);
+
+test("GitHub draft preview validates origin and only publishes the exact pushed commit", async () => {
+  const { issueLink, readIssue, preparePullRequest, publishDraft } = await import("../src/workflows/github");
+  const root = await temp(),
+    ws = new Workspace(root);
+  git(root, "init", "-b", "feature");
+  git(root, "remote", "add", "origin", "https://github.com/example/project.git");
+  await ws.write("price.ts", "export const price = 40;");
+  git(root, "add", ".");
+  git(root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "fixture");
+  git(root, "update-ref", "refs/remotes/origin/main", "HEAD");
+  await ws.write("price.ts", "export const price = 42;");
+  git(root, "add", ".");
+  git(root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "repair");
+  const link = issueLink("https://github.com/example/project/issues/12");
+  const calls: { url: string; init?: RequestInit }[] = [];
+  let head = "old";
+  const transport = ((url: string, init?: RequestInit) => {
+    calls.push({ url, init });
+    return Promise.resolve(
+      Response.json(
+        url.endsWith("/issues/12")
+          ? { title: "Correct price", body: "The price is 42." }
+          : url.endsWith("/pulls")
+            ? { draft: true, html_url: "https://github.com/example/project/pull/13" }
+            : { commit: { sha: head } },
+      ),
+    );
+  }) as typeof fetch;
+  const issue = await readIssue(link, undefined, transport);
+  const draft = await preparePullRequest(ws, link, "main", issue.title, "One test passed");
+  expect(draft.draft).toBe(true);
+  expect(draft.body).toContain("Closes #12");
+  expect(draft.body).toContain("price.ts");
+  expect(calls).toHaveLength(1);
+  expect(() => issueLink("https://example.org/github.com/example/project/issues/12")).toThrow();
+  await expect(publishDraft(link, draft, "token", transport)).rejects.toThrow("Push this feature branch");
+  head = draft.commit;
+  expect((await publishDraft(link, draft, "token", transport)).draft).toBe(true);
+  expect(JSON.parse(String(calls.at(-1)?.init?.body)).head).toBe("feature");
+  expect(calls.filter((call) => call.init?.method === "POST")).toHaveLength(1);
+}, 30000);

@@ -3,6 +3,8 @@ import { debugInstructions, diagnose, testPath } from "../debugging/diagnosis";
 import type { CustomAgent } from "../integrations/extensions";
 import { retrieve } from "../intelligence/context";
 import { suggest } from "../memory/suggestions";
+import { affectedChecks } from "../workflows/affected";
+import { snapshot } from "../workflows/git";
 import { abortable } from "./async";
 import { BranchGuard, currentBranch } from "./branch";
 import { Checkpoints } from "./checkpoints";
@@ -12,7 +14,13 @@ import { Policy } from "./policy";
 import { Project } from "./project";
 import { defaultTitle, newSession, type Reply, type Session, SessionStore } from "./session";
 import { createTools, hostCommand } from "./tools";
-import { discoverChecks, runChecks, type TaskReport, type Verification } from "./verification";
+import {
+  discoverChecks,
+  hostVerificationCommand,
+  runChecks,
+  type TaskReport,
+  type Verification,
+} from "./verification";
 import { Workspace } from "./workspace";
 
 export type AgentOptions = {
@@ -42,6 +50,8 @@ export type AgentOptions = {
   mutations?: { tail: Promise<void> };
   verification?: Verification;
   requireVerification?: boolean;
+  verificationScope?: "affected" | "full";
+  originalTask?: string;
   commandShell?: string;
 };
 
@@ -163,6 +173,7 @@ export class Agent {
     const topLevel = !this.options.depth;
     const policy = this.options.policy;
     const previousGuard = policy.beforeAction;
+    const taskActions: { tool: string; status: string }[] = [];
     const beforeWrite = this.workspace.beforeWrite;
     const regressionTests = new Map<string, string>();
     if (debug)
@@ -197,14 +208,23 @@ export class Agent {
       signal.throwIfAborted();
       const guard = await this.branchGuard();
       report.branch = guard.expected;
+      if (topLevel && this.options.persist !== false) {
+        this.session.recovery = {
+          task: safe(this.options.originalTask ?? task).slice(0, 16000),
+          state: "running",
+        };
+        await this.save();
+      }
       const checks =
         topLevel && policy.mode === "build"
           ? { ...(this.options.verification ?? (await discoverChecks(this.workspace))) }
           : undefined;
+      const fullCommands = checks?.commands;
       const runner =
         this.options.command ??
         (this.options.sandbox === "host"
-          ? (cmd: string, sig: AbortSignal, emit: Emit) => hostCommand(this.workspace.root, cmd, sig, emit)
+          ? (cmd: string, sig: AbortSignal, emit: Emit) =>
+              hostCommand(this.workspace.root, hostVerificationCommand(cmd), sig, emit)
           : undefined);
       if (policy.mode === "build") await this.options.beforeRun?.(signal);
       if (debug) {
@@ -457,6 +477,25 @@ export class Agent {
           return text;
         }
         await guard.check();
+        if (checks && fullCommands && this.options.verificationScope === "affected" && !debug) {
+          const current =
+            !touched && !this.options.verification
+              ? await snapshot(this.workspace).catch(() => undefined)
+              : undefined;
+          const plan =
+            current && !current.unavailable.length
+              ? await affectedChecks(this.workspace, current.paths)
+              : {
+                  scope: "full" as const,
+                  packages: [],
+                  commands: fullCommands,
+                  reason: this.options.verification
+                    ? "Project verification commands take precedence."
+                    : "Complete file impact could not be determined.",
+                };
+          checks.commands = plan.commands;
+          report.verificationScope = { scope: plan.scope, packages: plan.packages, reason: plan.reason };
+        }
         if (!checks?.commands.length) {
           report.status = "unverified";
           report.reason =
@@ -546,6 +585,7 @@ export class Agent {
       this.emit({ type: "error", error: errorMessage(error) });
       throw error;
     } finally {
+      for (const { tool, status } of this.effects.values()) taskActions.push({ tool, status });
       this.effects = undefined;
       this.workspace.beforeWrite = beforeWrite;
       if (topLevel) {
@@ -560,6 +600,15 @@ export class Agent {
           }
         }
         this.session.lastReport = safe(report);
+        if (this.session.recovery && this.options.persist !== false) {
+          this.session.recovery.state = signal.aborted
+            ? "interrupted"
+            : ["failed", "blocked"].includes(report.status)
+              ? "failed"
+              : "complete";
+          this.session.recovery.actions = taskActions.slice(-100);
+          this.session.recovery.checkpoint = await snapshot(this.workspace).catch(() => undefined);
+        }
         this.emit({ type: "report", report });
       }
       try {

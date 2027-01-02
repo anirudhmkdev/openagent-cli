@@ -203,7 +203,7 @@ if (args.validate) {
   const passed = rows.filter((r) => r.passed).length;
   console.log(
     JSON.stringify({
-      version: args.baseline ? "0.2.0" : "0.3.0",
+      version: args.baseline ? "0.2.0" : "0.4.0",
       model: args.model,
       provider: args.provider,
       total: rows.length,

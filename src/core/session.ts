@@ -6,6 +6,7 @@ import type { ModelMessage } from "ai";
 import { z } from "zod";
 import type { ContextSummary } from "../intelligence/context";
 import type { Suggestion } from "../memory/suggestions";
+import { type Recovery, recoverySchema } from "../workflows/recovery";
 import type { Checkpoint, RedoRecord } from "./checkpoints";
 import { validateProviderOptions } from "./config";
 import { safe, type Todo } from "./events";
@@ -95,6 +96,7 @@ const sessionSchema = z.object({
       }),
     )
     .optional(),
+  recovery: recoverySchema.optional(),
   branch: z.string().nullable().optional(),
   lastReport: z.unknown().optional(),
   lastContext: z.unknown().optional(),
@@ -134,6 +136,7 @@ export type Session = {
   todos: Todo[];
   changes: Change[];
   checkpoints?: Checkpoint[];
+  recovery?: Recovery;
   branch?: string | null;
   lastReport?: TaskReport;
   lastContext?: ContextSummary;

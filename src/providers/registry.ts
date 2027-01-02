@@ -169,7 +169,7 @@ export async function resolveModel(
     baseURL = token.baseURL;
     npm = selection.adapter ?? info?.route?.npm ?? "@ai-sdk/openai-compatible";
     options.headers = {
-      "User-Agent": "OpenAgent/0.3.0",
+      "User-Agent": "OpenAgent/0.4.0",
       "X-Initiator": "user",
       "Copilot-Integration-Id": "openagent",
     };

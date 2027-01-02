@@ -22,6 +22,7 @@ export type TaskReport = {
   repairs: number;
   debug?: import("../debugging/diagnosis").DebugRun;
   suggestionId?: string;
+  verificationScope?: { scope: "affected" | "full"; packages: string[]; reason: string };
 };
 
 export async function discoverChecks(workspace: Workspace): Promise<Verification> {
@@ -51,6 +52,10 @@ export async function discoverChecks(workspace: Workspace): Promise<Verification
       checks.commands.push(`${runner} run ${key}`);
   }
   return checks;
+}
+
+export function hostVerificationCommand(command: string) {
+  return process.platform === "win32" ? command.replace(/^(npm|pnpm|yarn)(?= )/, "$1.cmd") : command;
 }
 
 export type Runner = (command: string, signal: AbortSignal, emit: Emit) => Promise<unknown>;
@@ -98,6 +103,11 @@ export function formatReport(report: TaskReport) {
   return [
     `Task ${report.status} · ${report.branch ?? "no Git branch"} · ${report.durationMs} ms · ${report.repairs} repair(s)`,
     report.reason,
+    ...(report.verificationScope
+      ? [
+          `Verification ${report.verificationScope.scope} · ${report.verificationScope.packages.join(", ") || "root"} · ${report.verificationScope.reason}`,
+        ]
+      : []),
     ...(report.suggestionId ? ["Memory suggestion available. Use /memory review."] : []),
     ...(report.debug
       ? [

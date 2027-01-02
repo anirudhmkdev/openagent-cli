@@ -33,7 +33,7 @@ export class McpConnections {
     );
     context.signal?.throwIfAborted();
     const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
-    const client = new Client({ name: "OpenAgent", version: "0.3.0" });
+    const client = new Client({ name: "OpenAgent", version: "0.4.0" });
     client.onclose = () => {
       if (this.names.delete(name)) emit({ type: "mcp-status" });
     };

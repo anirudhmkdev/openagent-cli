@@ -12,7 +12,7 @@ async function json(response: Response): Promise<any> {
 const headers = {
   Accept: "application/json",
   "Content-Type": "application/json",
-  "User-Agent": "OpenAgent/0.3.0",
+  "User-Agent": "OpenAgent/0.4.0",
 };
 export async function githubDeviceLogin(
   credentials: Credentials,
@@ -182,7 +182,7 @@ export async function copilotToken(githubToken: string): Promise<{ key: string; 
     headers: {
       Accept: "application/json",
       Authorization: `Bearer ${githubToken}`,
-      "User-Agent": "OpenAgent/0.3.0",
+      "User-Agent": "OpenAgent/0.4.0",
     },
     signal: AbortSignal.timeout(15_000),
   });

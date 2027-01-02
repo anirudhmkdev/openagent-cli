@@ -1,5 +1,13 @@
 # OpenAgent verification
 
+## Version 0.4.0
+
+Bun 1.5.0 on Windows passed 134 tests and 689 assertions, with one Unix-only symlink test skipped. WSL isolation, lint, type checking, the 122-artifact build and package creation passed. The v0.3.0 benchmark suite passed all 100 grading controls. The new tests run affected Bun workspace scripts and an approved review replacement through real checks, and verify restored model settings and drift detection through the CLI.
+
+The Windows terminal smoke test passed. The built CLI also fetched a real public GitHub issue and produced a read-only plan using a local model fixture. Draft publication was tested with a fixture API, including the remote-head mismatch rejection. No live pull request was created.
+
+The SWE-bench prediction smoke test fetched the pinned Astropy base and exported a new-file patch for both 0.3.0 and 0.4.0 using the same local fixture endpoint. It tested checkout, orchestration and patch export. Docker's Linux engine and the SWE-bench Python grader were unavailable here, so no hidden-test pass rate or live model comparison was measured. The full run uses the [SWE-bench runbook](SWE-BENCH.md).
+
 ## Integration with GitHub main
 
 The merge of `52f813b` preserves the terminal and credential workflows alongside v0.3.0 features. In the terminal, `/search` searches saved sessions and `/code-search` searches project source. The headless `openagent search` command still searches source.

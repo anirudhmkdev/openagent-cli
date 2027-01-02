@@ -1,0 +1,106 @@
+{
+  "dataset": "princeton-nlp/SWE-bench_Lite",
+  "revision": "6ec7bb89b9342f664a54a6e0a6ea6501d3437cc2",
+  "cases": [
+    {
+      "id": "astropy__astropy-12907",
+      "repo": "astropy/astropy",
+      "base": "d16bfe05a744909de4b27f5875fe0d4ed41ce607"
+    },
+    {
+      "id": "astropy__astropy-14182",
+      "repo": "astropy/astropy",
+      "base": "a5917978be39d13cd90b517e1de4e7a539ffaa48"
+    },
+    {
+      "id": "astropy__astropy-14365",
+      "repo": "astropy/astropy",
+      "base": "7269fa3e33e8d02485a647da91a5a2a60a06af61"
+    },
+    {
+      "id": "astropy__astropy-14995",
+      "repo": "astropy/astropy",
+      "base": "b16c7d12ccbc7b2d20364b89fb44285bcbfede54"
+    },
+    {
+      "id": "astropy__astropy-6938",
+      "repo": "astropy/astropy",
+      "base": "c76af9ed6bb89bfba45b9f5bc1e635188278e2fa"
+    },
+    {
+      "id": "astropy__astropy-7746",
+      "repo": "astropy/astropy",
+      "base": "d5bd3f68bb6d5ce3a61bdce9883ee750d1afade5"
+    },
+    {
+      "id": "sphinx-doc__sphinx-10325",
+      "repo": "sphinx-doc/sphinx",
+      "base": "7bdc11e87c7d86dcc2a087eccb7a7c129a473415"
+    },
+    {
+      "id": "sphinx-doc__sphinx-10451",
+      "repo": "sphinx-doc/sphinx",
+      "base": "195e911f1dab04b8ddeacbe04b7d214aaf81bb0b"
+    },
+    {
+      "id": "sphinx-doc__sphinx-11445",
+      "repo": "sphinx-doc/sphinx",
+      "base": "71db08c05197545944949d5aa76cd340e7143627"
+    },
+    {
+      "id": "sphinx-doc__sphinx-7686",
+      "repo": "sphinx-doc/sphinx",
+      "base": "752d3285d250bbaf673cff25e83f03f247502021"
+    },
+    {
+      "id": "sphinx-doc__sphinx-7738",
+      "repo": "sphinx-doc/sphinx",
+      "base": "c087d717f6ed183dd422359bf91210dc59689d63"
+    },
+    {
+      "id": "sphinx-doc__sphinx-7975",
+      "repo": "sphinx-doc/sphinx",
+      "base": "4ec6cbe341fd84468c448e20082c778043bbea4b"
+    },
+    {
+      "id": "sphinx-doc__sphinx-8273",
+      "repo": "sphinx-doc/sphinx",
+      "base": "88b81a06eb635a1596617f8971fa97a84c069e93"
+    },
+    {
+      "id": "sphinx-doc__sphinx-8282",
+      "repo": "sphinx-doc/sphinx",
+      "base": "2c2335bbb8af99fa132e1573bbf45dc91584d5a2"
+    },
+    {
+      "id": "sphinx-doc__sphinx-8435",
+      "repo": "sphinx-doc/sphinx",
+      "base": "5d8d6275a54f2c5fb72b82383b5712c22d337634"
+    },
+    {
+      "id": "sympy__sympy-11400",
+      "repo": "sympy/sympy",
+      "base": "8dcb12a6cf500e8738d6729ab954a261758f49ca"
+    },
+    {
+      "id": "sympy__sympy-11897",
+      "repo": "sympy/sympy",
+      "base": "e2918c1205c47345eb73c9be68b14c0f15fdeb17"
+    },
+    {
+      "id": "sympy__sympy-12171",
+      "repo": "sympy/sympy",
+      "base": "ca6ef27272be31c9dc3753ede9232c39df9a75d8"
+    },
+    {
+      "id": "sympy__sympy-12419",
+      "repo": "sympy/sympy",
+      "base": "479939f8c65c8c2908bbedc959549a257a7c0b0b"
+    },
+    {
+      "id": "sympy__sympy-12454",
+      "repo": "sympy/sympy",
+      "base": "d3fcdb72bfcbb560eb45264ac1c03f359436edef"
+    }
+  ]
+}
